@@ -45,7 +45,8 @@ class DiffUNet(nn.Module):
             pred = self.denoise_model(
                 image, gt=gt, embeddings=embeddings, ddim=True, sdf=sdf_condition
             )
-            output = pred + pred_edge
+            output = (pred if getattr(self, "diffusion_only_output", False)
+                      else pred + pred_edge)
             if return_geometry_logvar:
                 return output, pred_sdf, pred_logvar
             return (output, pred_sdf) if return_sdf else output
