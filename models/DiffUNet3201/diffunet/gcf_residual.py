@@ -5,12 +5,16 @@ and files are not patched. New checkpoints require the new entry points.
 """
 import torch
 from torch import nn
+from torch.nn import functional as F
 
 from .encoder_denoise import affinity_fusion
 from .gcf import GeometryConditionedFusion
 
 
-VARIANTS = ("gcf_residual", "gcf_residual_no_sdf", "gcf_residual_no_time")
+VARIANTS = (
+    "gcf_residual", "gcf_residual_no_sdf", "gcf_residual_no_time",
+    "gcf_residual_uncertainty",
+)
 
 
 class ResidualGeometryConditioning(GeometryConditionedFusion):
@@ -37,10 +41,36 @@ class ResidualGeometryConditioning(GeometryConditionedFusion):
         return super().forward(fused, geometry, sdf, time_embedding)
 
 
+class UncertaintyAwareResidualGeometryConditioning(ResidualGeometryConditioning):
+    """Attenuate the SDF update using its pixelwise predicted log-variance.
+
+    Two-channel geometry condition is [predicted SDF, predicted log-variance].
+    High variance means low reliability. Original denoising features are
+    retained; only the residual geometry update is reliability-weighted.
+    """
+
+    def forward(self, fused, geometry, sdf, time_embedding):
+        if sdf.ndim != 4 or sdf.shape[1] != 2:
+            raise ValueError("Expected SDF and geometry log-variance [B,2,H,W]")
+        predicted_sdf, log_variance = sdf[:, :1], sdf[:, 1:2]
+        updated = super().forward(
+            fused, geometry, predicted_sdf, time_embedding
+        )
+        log_variance = self._expand_batch(
+            log_variance, fused.shape[0], "geometry log-variance"
+        )
+        reliability = torch.sigmoid(-F.interpolate(
+            log_variance, size=fused.shape[-2:],
+            mode="bilinear", align_corners=False
+        ))
+        return fused + reliability * (updated - fused)
+
+
 class ResidualFusionEncoder(nn.Module):
     """Keep original concatenation transforms AND bottleneck affinity fusion."""
 
-    def __init__(self, original, *, stage=2, use_sdf=True, use_time=True):
+    def __init__(self, original, *, stage=2, use_sdf=True, use_time=True,
+                 uncertainty_aware=False):
         super().__init__()
         if original.gcf is not None or not original.bta:
             raise ValueError("Expected an unmodified BTA encoder without legacy GCF")
@@ -48,7 +78,11 @@ class ResidualFusionEncoder(nn.Module):
             raise ValueError("Residual stage must precede the bottleneck")
         self.original = original
         self.stage = stage
-        self.residual = ResidualGeometryConditioning(
+        residual_class = (
+            UncertaintyAwareResidualGeometryConditioning
+            if uncertainty_aware else ResidualGeometryConditioning
+        )
+        self.residual = residual_class(
             original.output_channels[stage], use_sdf=use_sdf, use_time=use_time
         )
 
@@ -81,10 +115,20 @@ def build_model(variant="gcf_residual", ddim_steps=3, shared_seed=None):
     model = build_legacy("sdf", ddim_steps, shared_seed=shared_seed)
 
     def attach():
+        uncertainty_aware = variant == "gcf_residual_uncertainty"
+        if uncertainty_aware:
+            # Zero initialization corresponds to variance=1 everywhere.
+            channels = model.edge_model.encoder.output_channels[0]
+            head = nn.Conv2d(channels, 1, kernel_size=3, padding=1)
+            nn.init.zeros_(head.weight)
+            nn.init.zeros_(head.bias)
+            model.edge_model.geometry_logvar_head = head
+            model.enable_geometry_uncertainty = True
         encoder = ResidualFusionEncoder(
             model.denoise_model.encoder,
             use_sdf=variant != "gcf_residual_no_sdf",
             use_time=variant != "gcf_residual_no_time",
+            uncertainty_aware=uncertainty_aware,
         )
         model.denoise_model.encoder = encoder
         # Decoder registers an alias to the encoder: keep it the SAME object.

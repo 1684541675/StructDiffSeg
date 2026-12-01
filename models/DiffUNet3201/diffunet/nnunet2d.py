@@ -159,13 +159,18 @@ class PlainConvUNet(nn.Module):
             if enable_sdf else None
         )
 
-    def forward(self, x, return_sdf=False):
+    def forward(self, x, return_sdf=False, return_geometry_logvar=False):
         skips = self.encoder(x)
-        if return_sdf:
+        if return_sdf or return_geometry_logvar:
             if self.sdf_head is None:
                 raise RuntimeError("SDF head is disabled; construct with enable_sdf=True")
             seg_logits, final_feature = self.decoder(skips, return_last_feature=True)
             predicted_sdf = self.sdf_head(final_feature)
+            if return_geometry_logvar:
+                head = getattr(self, "geometry_logvar_head", None)
+                if head is None:
+                    raise RuntimeError("Geometry uncertainty head is disabled")
+                return seg_logits, skips, predicted_sdf, head(final_feature).clamp(-4.0, 4.0)
             return seg_logits, skips, predicted_sdf
         return self.decoder(skips), skips
 

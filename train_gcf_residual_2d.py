@@ -64,13 +64,14 @@ def baseline_update(batch, model, criterion, optimizer, *, epoch, epochs):
 
 
 def update_batch(batch, model, criterion, optimizer, *, variant, epoch, epochs,
-                 lambda_sdf, sdf_radius):
+                 lambda_sdf, sdf_radius, lambda_geometry_uncertainty=0.1):
     if variant == "baseline":
         return baseline_update(batch, model, criterion, optimizer,
                                epoch=epoch, epochs=epochs)
     return train_step_sdf(
         batch, model, criterion, optimizer, epoch=epoch, epochs=epochs,
-        lambda_sdf=lambda_sdf, sdf_radius=sdf_radius
+        lambda_sdf=lambda_sdf, sdf_radius=sdf_radius,
+        lambda_geometry_uncertainty=lambda_geometry_uncertainty
     )
 
 
@@ -203,6 +204,9 @@ def validate_args(args):
         raise ValueError("seed must fit uint32")
     if not math.isfinite(args.lambda_sdf) or args.lambda_sdf < 0:
         raise ValueError("lambda_sdf must be finite and nonnegative")
+    if (not math.isfinite(args.lambda_geometry_uncertainty)
+            or args.lambda_geometry_uncertainty < 0):
+        raise ValueError("lambda_geometry_uncertainty must be finite and nonnegative")
     if not math.isfinite(args.sdf_radius) or args.sdf_radius <= 0:
         raise ValueError("sdf_radius must be finite and positive")
     if not math.isfinite(args.lr) or args.lr <= 0:
@@ -237,6 +241,8 @@ def experiment_config(args, split_sha):
         "lambda_sdf": args.lambda_sdf if args.variant != "baseline" else 0.0,
         "sdf_radius": args.sdf_radius if args.variant != "baseline" else None,
     }
+    if args.variant == "gcf_residual_uncertainty":
+        config["lambda_geometry_uncertainty"] = args.lambda_geometry_uncertainty
     # Omit default keys for backward-compatible resume of older checkpoints.
     # Nondefault settings form a distinct experiment (do not silently mix runs).
     if args.val_interval != 1:
@@ -303,7 +309,8 @@ def run(args):
             report = update_batch(
                 batch, model, criterion, optimizer, variant=args.variant,
                 epoch=epoch, epochs=args.epochs,
-                lambda_sdf=args.lambda_sdf, sdf_radius=args.sdf_radius
+                lambda_sdf=args.lambda_sdf, sdf_radius=args.sdf_radius,
+                lambda_geometry_uncertainty=args.lambda_geometry_uncertainty
             )
             losses.append(report["loss_total"])
             batch_reports.append(report)
@@ -379,6 +386,8 @@ def make_parser():
     parser.add_argument("--lr", type=float, default=1e-3)
     parser.add_argument("--weight-decay", type=float, default=1e-2)
     parser.add_argument("--lambda-sdf", type=float, default=0.25)
+    parser.add_argument("--lambda-geometry-uncertainty", type=float, default=0.1,
+                        help="SDF Gaussian NLL weight for uncertainty variant")
     parser.add_argument("--sdf-radius", type=float, default=16.0)
     return parser
 

@@ -1,5 +1,6 @@
 from .nnunet2d_denoise import get_nnunet2d_denoise
 from .nnunet2d import get_nnunet2d
+import torch
 import torch.nn as nn 
 
 class DiffUNet(nn.Module):
@@ -20,27 +21,44 @@ class DiffUNet(nn.Module):
                                           enable_gcf=enable_gcf,
                                           gcf_stage=gcf_stage)
 
-    def forward(self, image, gt=None, ddim=False, return_sdf=False):
-        if return_sdf or self.enable_gcf:
+    def forward(self, image, gt=None, ddim=False, return_sdf=False,
+                return_geometry_logvar=False):
+        use_geo_uncertainty = getattr(self, "enable_geometry_uncertainty", False)
+        if return_geometry_logvar and not use_geo_uncertainty:
+            raise RuntimeError("Geometry uncertainty head is disabled")
+        if use_geo_uncertainty:
+            pred_edge, embeddings, pred_sdf, pred_logvar = self.edge_model(
+                image, return_sdf=True, return_geometry_logvar=True
+            )
+        elif return_sdf or self.enable_gcf:
             pred_edge, embeddings, pred_sdf = self.edge_model(image, return_sdf=True)
         else:
             pred_edge, embeddings = self.edge_model(image)
 
+        sdf_condition = None
+        if self.enable_gcf:
+            sdf_condition = (
+                torch.cat((pred_sdf, pred_logvar), dim=1)
+                if use_geo_uncertainty else pred_sdf
+            )
         if ddim:
-            pred = self.denoise_model(image, gt=gt, 
-                                        embeddings=embeddings, 
-                                        ddim=True,
-                                        sdf=pred_sdf if self.enable_gcf else None)
+            pred = self.denoise_model(
+                image, gt=gt, embeddings=embeddings, ddim=True, sdf=sdf_condition
+            )
             output = pred + pred_edge
+            if return_geometry_logvar:
+                return output, pred_sdf, pred_logvar
             return (output, pred_sdf) if return_sdf else output
-        else :
-            pred, uncertainty = self.denoise_model(image, gt=gt, 
-                                        embeddings=embeddings, 
-                                        ddim=False,
-                                        sdf=pred_sdf if self.enable_gcf else None)
-            if return_sdf:
-                return pred, pred_edge, uncertainty, pred_sdf
-            return pred, pred_edge, uncertainty
+
+        pred, uncertainty = self.denoise_model(
+            image, gt=gt, embeddings=embeddings, ddim=False, sdf=sdf_condition
+        )
+        if return_geometry_logvar:
+            return pred, pred_edge, uncertainty, pred_sdf, pred_logvar
+        if return_sdf:
+            return pred, pred_edge, uncertainty, pred_sdf
+        return pred, pred_edge, uncertainty
+
     '''
     def forward(self, image, gt=None, ddim=False):
         pred_edge, embeddings = self.edge_model(image)

@@ -15,7 +15,8 @@ from models.DiffUNet3201.diffunet.sdf_target import binary_sdf_target
 
 def train_step_sdf(batch, model, criterion, optimizer, *,
                    epoch=1, epochs=100, lambda_sdf=0.25,
-                   sdf_radius=16.0, beta=1.0):
+                   sdf_radius=16.0, beta=1.0,
+                   lambda_geometry_uncertainty=0.1):
     """Run exactly one optimizer update on a binary RGB batch.
 
     batch: {'image': [B,3,H,W], 'label': [B,H,W]}, binary label values 0/1.
@@ -30,6 +31,9 @@ def train_step_sdf(batch, model, criterion, optimizer, *,
         raise ValueError("epoch and epochs must satisfy 1 <= epoch <= epochs")
     if not math.isfinite(lambda_sdf) or lambda_sdf < 0:
         raise ValueError("lambda_sdf must be finite and nonnegative")
+    if (not math.isfinite(lambda_geometry_uncertainty)
+            or lambda_geometry_uncertainty < 0):
+        raise ValueError("lambda_geometry_uncertainty must be finite and nonnegative")
     if not isinstance(batch, dict) or "image" not in batch or "label" not in batch:
         raise ValueError("batch requires image and label tensors")
 
@@ -53,9 +57,15 @@ def train_step_sdf(batch, model, criterion, optimizer, *,
 
     model.train()
     optimizer.zero_grad(set_to_none=True)
-    pred_diff, pred_geo, uncertainty, pred_sdf = model(
-        images, gt=labels, return_sdf=True
-    )
+    use_geo_uncertainty = getattr(model, "enable_geometry_uncertainty", False)
+    if use_geo_uncertainty:
+        pred_diff, pred_geo, uncertainty, pred_sdf, pred_logvar = model(
+            images, gt=labels, return_sdf=True, return_geometry_logvar=True
+        )
+    else:
+        pred_diff, pred_geo, uncertainty, pred_sdf = model(
+            images, gt=labels, return_sdf=True
+        )
     if pred_sdf.shape != target_sdf.shape:
         raise ValueError("predicted SDF and target SDF shapes disagree")
 
@@ -65,6 +75,15 @@ def train_step_sdf(batch, model, criterion, optimizer, *,
     loss_geo = criterion(pred_geo, labels)
     loss_sdf = sdf_smooth_l1_loss(pred_sdf, target_sdf, beta=beta)
     total_loss = loss_diff + loss_geo + lambda_sdf * loss_sdf
+    if use_geo_uncertainty:
+        # Heteroscedastic Gaussian NLL: the variance head learns from
+        # ground-truth SDF error, but inference uses image features only.
+        squared_error = (pred_sdf.float() - target_sdf.float()).square()
+        logvar = pred_logvar.float()
+        loss_geometry_uncertainty = (
+            0.5 * (torch.exp(-logvar) * squared_error + logvar)
+        ).mean()
+        total_loss += lambda_geometry_uncertainty * loss_geometry_uncertainty
 
     if not torch.isfinite(total_loss).item():
         raise FloatingPointError("Non-finite total training loss")
@@ -79,8 +98,7 @@ def train_step_sdf(batch, model, criterion, optimizer, *,
     grad_sdf = sdf_head[0].weight.grad.norm().item()
     grad_diff = denoiser_param.grad.norm().item()
 
-    optimizer.step()
-    return {
+    report = {
         "loss_total": total_loss.detach().item(),
         "loss_diffusion": loss_diff.detach().item(),
         "loss_geometry": loss_geo.detach().item(),
@@ -89,3 +107,15 @@ def train_step_sdf(batch, model, criterion, optimizer, *,
         "grad_sdf_head": grad_sdf,
         "grad_denoiser": grad_diff,
     }
+    if use_geo_uncertainty:
+        geo_head = model.edge_model.geometry_logvar_head
+        if geo_head.weight.grad is None:
+            raise RuntimeError("Geometry uncertainty head received no gradient")
+        report.update({
+            "loss_geometry_uncertainty": loss_geometry_uncertainty.detach().item(),
+            "lambda_geometry_uncertainty": float(lambda_geometry_uncertainty),
+            "mean_geometry_reliability": torch.sigmoid(-pred_logvar).mean().detach().item(),
+            "grad_geometry_uncertainty_head": geo_head.weight.grad.norm().item(),
+        })
+    optimizer.step()
+    return report
