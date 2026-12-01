@@ -241,8 +241,15 @@ def experiment_config(args, split_sha):
         "lambda_sdf": args.lambda_sdf if args.variant != "baseline" else 0.0,
         "sdf_radius": args.sdf_radius if args.variant != "baseline" else None,
     }
-    if args.variant == "gcf_residual_uncertainty":
+    if args.variant in ("gcf_residual_uncertainty", "reliable_geometry"):
         config["lambda_geometry_uncertainty"] = args.lambda_geometry_uncertainty
+    if args.variant == "reliable_geometry":
+        config.update({
+            "implementation": "reliable_geometry_v1",
+            "geometry_stages": [2, 3],
+            "geometry_fusion": "reliability_conditioned",
+            "final_prediction": "diffusion_only",
+        })
     # Omit default keys for backward-compatible resume of older checkpoints.
     # Nondefault settings form a distinct experiment (do not silently mix runs).
     if args.val_interval != 1:
@@ -340,8 +347,14 @@ def run(args):
             **metrics,
             **{key: float(np.mean([r[key] for r in batch_reports]))
                for key in batch_reports[0]},
-            "residual_gamma": float(model.denoise_model.encoder.residual.gamma.detach().cpu()),
         }
+        if args.variant == "reliable_geometry":
+            for stage, interaction in model.denoise_model.encoder.conditioning.items():
+                row[f"geometry_gamma_stage{stage}"] = float(interaction.gamma.detach().cpu())
+        else:
+            row["residual_gamma"] = float(
+                model.denoise_model.encoder.residual.gamma.detach().cpu()
+            )
         improved = should_validate and metrics["mean_dice"] > best_dice
         if improved:
             best_dice = metrics["mean_dice"]
