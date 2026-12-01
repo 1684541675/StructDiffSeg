@@ -3,7 +3,9 @@
 python train_cached_2d.py --trainer unet --dataset glas --data-path ../glas \
     --mode train --epochs 100 --size 256 --batch-size 16 --output-dir runs/glas_unet_cached
 
-Use --trainer gcf-residual with the existing GCF script's arguments. Initialization
+Use --trainer gcf-residual with the existing GCF script's arguments.
+Use --trainer diffunet --variant baseline for the 2D diffusion baseline.
+Initialization
 preloads train/val deterministic preprocessing into RAM; include that startup
 time when measuring whole-run cost. No hyperparameters are overridden here.
 """
@@ -17,9 +19,9 @@ from datasets.rgb_binary_cached import CachedRGBBinaryDataset
 
 def main(argv=None):
     selector = argparse.ArgumentParser(add_help=False)
-    selector.add_argument('--trainer', required=True, choices=('unet', 'gcf-residual'))
+    selector.add_argument('--trainer', required=True, choices=('unet', 'gcf-residual', 'diffunet'))
     selected, remaining = selector.parse_known_args(argv)
-    module_name = {'unet': 'train_unet_2d', 'gcf-residual': 'train_gcf_residual_2d'}[selected.trainer]
+    module_name = {'unet': 'train_unet_2d', 'gcf-residual': 'train_gcf_residual_2d', 'diffunet': 'train_sdf_2d'}[selected.trainer]
     trainer = importlib.import_module(module_name)
     args = trainer.make_parser().parse_args(remaining)
     original = trainer.RGBBinaryDataset

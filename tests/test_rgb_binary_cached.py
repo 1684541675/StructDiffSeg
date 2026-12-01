@@ -64,7 +64,7 @@ class CacheChecks(unittest.TestCase):
                 self.assertEqual(batch['image'].shape, (2, 3, 32, 32))
 
     def test_new_entry_restores_original_binding_without_running_training(self):
-        for selected in ('unet', 'gcf-residual'):
+        for selected in ('unet', 'gcf-residual', 'diffunet'):
             sentinel = object()
             trainer = SimpleNamespace(RGBBinaryDataset=sentinel)
             trainer.make_parser = lambda: SimpleNamespace(parse_args=lambda argv: argv)
