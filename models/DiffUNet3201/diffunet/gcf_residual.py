@@ -13,7 +13,7 @@ from .gcf import GeometryConditionedFusion
 
 VARIANTS = (
     "gcf_residual", "gcf_residual_no_sdf", "gcf_residual_no_time",
-    "gcf_residual_uncertainty",
+    "gcf_residual_uncertainty", "reliable_geometry",
 )
 
 
@@ -115,7 +115,8 @@ def build_model(variant="gcf_residual", ddim_steps=3, shared_seed=None):
     model = build_legacy("sdf", ddim_steps, shared_seed=shared_seed)
 
     def attach():
-        uncertainty_aware = variant == "gcf_residual_uncertainty"
+        unified_geometry = variant == "reliable_geometry"
+        uncertainty_aware = variant in ("gcf_residual_uncertainty", "reliable_geometry")
         if uncertainty_aware:
             # Zero initialization corresponds to variance=1 everywhere.
             channels = model.edge_model.encoder.output_channels[0]
@@ -124,12 +125,21 @@ def build_model(variant="gcf_residual", ddim_steps=3, shared_seed=None):
             nn.init.zeros_(head.bias)
             model.edge_model.geometry_logvar_head = head
             model.enable_geometry_uncertainty = True
-        encoder = ResidualFusionEncoder(
-            model.denoise_model.encoder,
-            use_sdf=variant != "gcf_residual_no_sdf",
-            use_time=variant != "gcf_residual_no_time",
-            uncertainty_aware=uncertainty_aware,
-        )
+        if unified_geometry:
+            from .reliable_geometry import ReliableGeometryEncoder
+            encoder = ReliableGeometryEncoder(
+                model.denoise_model.encoder, geometry_stages=(2, 3)
+            )
+            # The auxiliary head still receives its own supervised loss, but
+            # the reported segmentation now comes from guided diffusion only.
+            model.diffusion_only_output = True
+        else:
+            encoder = ResidualFusionEncoder(
+                model.denoise_model.encoder,
+                use_sdf=variant != "gcf_residual_no_sdf",
+                use_time=variant != "gcf_residual_no_time",
+                uncertainty_aware=uncertainty_aware,
+            )
         model.denoise_model.encoder = encoder
         # Decoder registers an alias to the encoder: keep it the SAME object.
         model.denoise_model.decoder.encoder = encoder
