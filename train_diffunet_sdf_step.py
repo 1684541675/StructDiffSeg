@@ -83,7 +83,7 @@ def train_step_sdf(batch, model, criterion, optimizer, *,
         loss_geometry_uncertainty = (
             0.5 * (torch.exp(-logvar) * squared_error + logvar)
         ).mean()
-        total_loss += lambda_geometry_uncertainty * loss_geometry_uncertainty
+        total_loss = total_loss + lambda_geometry_uncertainty * loss_geometry_uncertainty
 
     if not torch.isfinite(total_loss).item():
         raise FloatingPointError("Non-finite total training loss")
