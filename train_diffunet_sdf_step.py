@@ -53,7 +53,18 @@ def train_step_sdf(batch, model, criterion, optimizer, *,
     images = images.to(device=device, dtype=torch.float32)
     labels = labels.to(device=device, dtype=torch.long)
     # Ground truth is built after spatial augmentation and uses no gradients.
-    target_sdf = binary_sdf_target(labels, radius=sdf_radius, dtype=images.dtype)
+    if 'sdf' in batch:
+        cached = batch['sdf']
+        radii = batch.get('sdf_radius')
+        if (not isinstance(cached, torch.Tensor)
+                or cached.shape != (labels.shape[0], 1, *labels.shape[1:])
+                or cached.dtype != torch.float32):
+            raise ValueError('Cached SDF must be float32 [B,1,H,W]')
+        if radii is None or not torch.as_tensor(radii, dtype=torch.float64).eq(float(sdf_radius)).all().item():
+            raise ValueError('Cached SDF radius does not match training radius')
+        target_sdf = cached.detach().to(device=device, dtype=images.dtype, non_blocking=True)
+    else:
+        target_sdf = binary_sdf_target(labels, radius=sdf_radius, dtype=images.dtype)
 
     model.train()
     optimizer.zero_grad(set_to_none=True)
