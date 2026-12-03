@@ -13,6 +13,7 @@ time when measuring whole-run cost. No hyperparameters are overridden here.
 import argparse
 import importlib
 import json
+from functools import partial
 
 from datasets.rgb_binary_cached import CachedRGBBinaryDataset
 
@@ -20,6 +21,8 @@ from datasets.rgb_binary_cached import CachedRGBBinaryDataset
 def main(argv=None):
     selector = argparse.ArgumentParser(add_help=False)
     selector.add_argument('--trainer', required=True, choices=('unet', 'pmrnet', 'spmnet', 'unetrpp', 'gcf-residual', 'diffunet'))
+    selector.add_argument('--no-sdf-cache', action='store_true',
+                          help='Keep image RAM cache but compute SDF online for comparison')
     selected, remaining = selector.parse_known_args(argv)
     module_name = {
         'unet': 'train_unet_2d',
@@ -34,7 +37,13 @@ def main(argv=None):
     original = trainer.RGBBinaryDataset
     # Only this invocation's dataset factory changes. The original entry points
     # retain their behavior, and the binding is restored even on interruption.
-    trainer.RGBBinaryDataset = CachedRGBBinaryDataset
+    use_sdf_cache = (selected.trainer in ('diffunet', 'gcf-residual')
+                     and getattr(args, 'variant', 'baseline') != 'baseline'
+                     and not selected.no_sdf_cache)
+    trainer.RGBBinaryDataset = (
+        partial(CachedRGBBinaryDataset, sdf_radius=args.sdf_radius)
+        if use_sdf_cache else CachedRGBBinaryDataset
+    )
     try:
         print('Dataset: eager RAM cache; deterministic preprocessing cached, per-access augmentation retained', flush=True)
         result = trainer.run(args)
