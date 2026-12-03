@@ -377,7 +377,7 @@ def run(args):
 
 def make_parser():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--dataset", choices=("glas", "cvc"), required=True)
+    parser.add_argument("--dataset", choices=("glas", "bus", "busi", "cvc"), required=True)
     parser.add_argument("--data-path", required=True)
     parser.add_argument("--list-dir", default=None)
     parser.add_argument("--variant", choices=VARIANTS, default="gcf_residual")
