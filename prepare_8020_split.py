@@ -1,10 +1,10 @@
-"""Build a reproducible BUS 80:20 train/test split from an existing 70:10:20 split.
+"""Build reproducible BUS/BUSI 80:20 train/test lists from existing 70:10:20 lists.
 
 The original test list is kept unchanged; old train and val are merged.
 No images or masks are copied. This utility never changes the source lists.
 
 Usage:
-  python prepare_8020_split.py --data-path "D:/code/Python/MedSeg/bus"
+  python prepare_8020_split.py --data-path "D:/code/Python/MedSeg/bus"\n  python prepare_8020_split.py --data-path "D:/code/Python/MedSeg/busi"
 """
 import argparse
 from pathlib import Path
