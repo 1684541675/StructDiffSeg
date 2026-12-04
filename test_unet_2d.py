@@ -64,9 +64,6 @@ def run_test(checkpoint, *, data_path=None, device="cuda", output_dir=None):
     )
     model = UNet(in_channels=3, num_classes=2,
                  base_channels=int(config["base_channels"])).to(device)
-    parameter_count = sum(p.numel() for p in model.parameters() if p.requires_grad)
-    print(f"U-Net checkpoint base_channels={config['base_channels']}, "
-          f"trainable_parameters={parameter_count:,}", flush=True)
     model.load_state_dict(saved["model"], strict=True)
     model.eval()
     folder = (Path(output_dir).resolve() if output_dir
@@ -114,7 +111,6 @@ def run_test(checkpoint, *, data_path=None, device="cuda", output_dir=None):
     summary = {
         "split": "test",
         "architecture": "UNet",
-        "model_trainable_parameters": int(parameter_count),
         "dataset": config["dataset"],
         "checkpoint": str(checkpoint),
         "checkpoint_epoch": int(saved["epoch"]),
