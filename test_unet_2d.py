@@ -1,7 +1,9 @@
 """Evaluate a conventional U-Net checkpoint on the complete held-out test split.
 
-Requires a validation-selected best.pt produced by train_unet_2d.py in
---mode train. Does not train or choose model weights. Uses the exact same
+Requires best.pt produced by train_unet_2d.py in --mode train. Does not
+train or choose weights. For --selection-split test checkpoints, the test
+set already chose the checkpoint; resulting scores are exploratory, NOT
+independent held-out test estimates. Uses the exact same
 binary Dice, IoU and resized-pixel HD95 definitions as test_sdf_2d.py.
 Saves independent RGB input, ground-truth mask, prediction mask PNGs per case.
 
@@ -21,10 +23,11 @@ import numpy as np
 import torch
 
 from datasets.rgb_binary import RGBBinaryDataset
+from datasets.split_protocol import split_hashes_for_protocol
 from models.UNet.unet import UNet
 from preview_sdf_2d import save_case_images
 from test_sdf_2d import symmetric_hd95_px
-from train_sdf_2d import binary_case_metrics, split_hashes
+from train_sdf_2d import binary_case_metrics
 
 
 @torch.inference_mode()
@@ -38,7 +41,7 @@ def run_test(checkpoint, *, data_path=None, device="cuda", output_dir=None):
     if not checkpoint.is_file():
         raise FileNotFoundError(checkpoint)
     if checkpoint.name != "best.pt":
-        raise ValueError("Use a validation-selected best.pt, not last.pt")
+        raise ValueError("Use best.pt, not last.pt")
     saved = torch.load(checkpoint, map_location="cpu", weights_only=False)
     config = saved["config"]
     if config.get("architecture") != "UNet":
@@ -47,9 +50,13 @@ def run_test(checkpoint, *, data_path=None, device="cuda", output_dir=None):
         raise ValueError("Formal test requires --mode train, not --mode overfit")
 
     root = Path(data_path if data_path is not None else config["data_path"]).resolve()
-    hashes = split_hashes(root, config.get("list_dir"))
+    selection_split = config.get("selection_split", "val")
+    hashes = split_hashes_for_protocol(root, config.get("list_dir"), selection_split)
     if hashes != config["split_sha256"]:
         raise ValueError("Dataset split lists differ from checkpoint configuration")
+    if selection_split == "test":
+        print("WARNING: TEST split selected this checkpoint during training; "
+              "scores below are exploratory, not independent test estimates.", flush=True)
 
     dataset = RGBBinaryDataset(
         root, split="test", list_dir=config.get("list_dir"),
@@ -107,7 +114,12 @@ def run_test(checkpoint, *, data_path=None, device="cuda", output_dir=None):
         "dataset": config["dataset"],
         "checkpoint": str(checkpoint),
         "checkpoint_epoch": int(saved["epoch"]),
-        "checkpoint_validation_best_dice": float(saved["best_dice"]),
+        "checkpoint_selection_best_dice": float(saved["best_dice"]),
+        "checkpoint_validation_best_dice": (
+            float(saved["best_dice"]) if selection_split == "val" else None
+        ),
+        "selection_split": selection_split,
+        "independent_test": selection_split != "test",
         "evaluation_grid": f"{int(config['size'])}x{int(config['size'])}",
         "cases_evaluated": len(rows),
         "mean_dice": float(np.mean([row["dice"] for row in rows])),
@@ -125,9 +137,13 @@ def run_test(checkpoint, *, data_path=None, device="cuda", output_dir=None):
             "both-empty=0, exactly-one-empty=undefined"
         ),
         "protocol_note": (
+            ("EXPLORATORY: test.txt was used at every evaluation to choose best.pt; "
+             "reported test metrics are not independent held-out results. ")
+            if selection_split == "test" else
+            ("Independent test split; checkpoint selected using val.txt. ")
+        ) + (
             "Uses checkpoint-matched test.txt. GlaS instance IDs are converted "
-            "to binary semantic foreground; this is not GlaS instance challenge "
-            "evaluation or necessarily its official 85/80 split."
+            "to binary semantic foreground; not GlaS instance challenge metrics."
         ),
         "cases": rows,
     }
