@@ -12,11 +12,6 @@ as PMRNet and DiffUNet. No diffusion or SDF is involved. The model has
       --mode train --epochs 100 --size 256 --batch-size 1 --base-channels 32 --device cuda \
       --output-dir runs/glas_unet_256
 
-The experimental branch defaults to a 43-channel U-Net stem (~14.17M trainable
-parameters, comparable in parameter count but not architecture to the 14.0M
-U-Net baseline reported by GMS). Specify --base-channels 32 to reproduce
-older compact 7.85M runs.
-
 The default run validates every epoch; best.pt is selected by mean validation
 foreground Dice. An explicitly requested --selection-split test is a separate
 EXPLORATORY protocol: the test set selects best.pt, so its reported score is
@@ -55,8 +50,8 @@ def make_parser():
     parser.add_argument("--epochs", type=int, default=100)
     parser.add_argument("--batch-size", type=int, default=1)
     parser.add_argument("--size", type=int, default=256)
-    parser.add_argument("--base-channels", type=int, default=43,
-                        help="U-Net stem width; default 43 (~14.17M), old compact model 32 (~7.85M)")
+    parser.add_argument("--base-channels", type=int, default=32,
+                        help="U-Net stem width (32 default for MX350; 64 for wider U-Net)")
     parser.add_argument("--overfit-samples", type=int, default=2)
     parser.add_argument("--num-workers", type=int, default=0)
     parser.add_argument("--val-interval", type=int, default=1)
@@ -177,9 +172,6 @@ def run(args):
     device = torch.device(args.device)
     model = UNet(in_channels=3, num_classes=2,
                  base_channels=args.base_channels).to(device)
-    print(f"U-Net base_channels={args.base_channels}, "
-          f"trainable_parameters={sum(p.numel() for p in model.parameters() if p.requires_grad):,}",
-          flush=True)
     criterion = CeDiceLoss(2, [1, 1]).to(device)
     optimizer = torch.optim.AdamW(
         model.parameters(), lr=args.lr, weight_decay=args.weight_decay
