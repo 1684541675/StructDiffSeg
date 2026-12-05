@@ -21,10 +21,11 @@ import numpy as np
 import torch
 
 from datasets.rgb_binary import RGBBinaryDataset
+from datasets.split_protocol import split_hashes_for_protocol
 from models.UNETRPP256.adapter import build_unetrpp256
 from preview_sdf_2d import save_case_images
 from test_sdf_2d import symmetric_hd95_px
-from train_sdf_2d import binary_case_metrics, split_hashes
+from train_sdf_2d import binary_case_metrics
 
 
 @torch.inference_mode()
@@ -38,7 +39,7 @@ def run_test(checkpoint, *, data_path=None, device="cuda", output_dir=None):
     if not checkpoint.is_file():
         raise FileNotFoundError(checkpoint)
     if checkpoint.name != "best.pt":
-        raise ValueError("Use a validation-selected best.pt, not last.pt")
+        raise ValueError("Use best.pt, not last.pt")
     saved = torch.load(checkpoint, map_location="cpu", weights_only=False)
     config = saved["config"]
     if config.get("architecture") != "UNETRPP256":
@@ -47,9 +48,12 @@ def run_test(checkpoint, *, data_path=None, device="cuda", output_dir=None):
         raise ValueError("Formal test requires --mode train, not --mode overfit")
 
     root = Path(data_path if data_path is not None else config["data_path"]).resolve()
-    hashes = split_hashes(root, config.get("list_dir"))
+    selection_split = config.get("selection_split", "val")
+    hashes = split_hashes_for_protocol(root, config.get("list_dir"), selection_split)
     if hashes != config["split_sha256"]:
         raise ValueError("Dataset split lists differ from checkpoint configuration")
+    if selection_split == "test":
+        print("WARNING: test.txt selected this checkpoint; scores are exploratory.", flush=True)
 
     dataset = RGBBinaryDataset(
         root, split="test", list_dir=config.get("list_dir"),
@@ -106,7 +110,10 @@ def run_test(checkpoint, *, data_path=None, device="cuda", output_dir=None):
         "dataset": config["dataset"],
         "checkpoint": str(checkpoint),
         "checkpoint_epoch": int(saved["epoch"]),
-        "checkpoint_validation_best_dice": float(saved["best_dice"]),
+        "checkpoint_selection_best_dice": float(saved["best_dice"]),
+        "checkpoint_validation_best_dice": (float(saved["best_dice"]) if selection_split == "val" else None),
+        "selection_split": selection_split,
+        "independent_test": selection_split != "test",
         "evaluation_grid": f"{int(config['size'])}x{int(config['size'])}",
         "cases_evaluated": len(rows),
         "mean_dice": float(np.mean([row["dice"] for row in rows])),
@@ -124,9 +131,13 @@ def run_test(checkpoint, *, data_path=None, device="cuda", output_dir=None):
             "both-empty=0, exactly-one-empty=undefined"
         ),
         "protocol_note": (
-            "Uses checkpoint-matched test.txt. GlaS instance IDs are converted "
-            "to binary semantic foreground; this is not GlaS instance challenge "
-            "evaluation or necessarily its official 85/80 split."
+            ("EXPLORATORY: test.txt selected best.pt during training; reported scores "
+             "are not independent held-out test performance. ")
+            if selection_split == "test" else
+            ("Independent test.txt evaluated after val.txt selected best.pt. ")
+        ) + (
+            "GlaS instance IDs, if present, are converted to binary foreground; "
+            "not the official GlaS instance challenge evaluation."
         ),
         "cases": rows,
     }
