@@ -23,7 +23,7 @@ import numpy as np
 import torch
 
 from datasets.rgb_binary import RGBBinaryDataset
-from datasets.split_protocol import split_hashes_for_protocol
+from datasets.split_protocol import checkpoint_split_hashes_match
 from models.UNet.unet import UNet
 from preview_sdf_2d import save_case_images
 from test_sdf_2d import symmetric_hd95_px
@@ -55,8 +55,9 @@ def run_test(checkpoint, *, data_path=None, list_dir=None, device="cuda", output
     # list_dir path that does not exist on this machine. An explicit override
     # changes only where the lists are read, never which IDs are accepted.
     resolved_list_dir = list_dir if list_dir is not None else config.get("list_dir")
-    hashes = split_hashes_for_protocol(root, resolved_list_dir, selection_split)
-    if hashes != config["split_sha256"]:
+    if not checkpoint_split_hashes_match(
+        config["split_sha256"], root, resolved_list_dir, selection_split
+    ):
         raise ValueError("Dataset split lists differ from checkpoint configuration")
     if selection_split == "test":
         print("WARNING: TEST split selected this checkpoint during training; "
