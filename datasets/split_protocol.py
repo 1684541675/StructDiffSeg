@@ -44,3 +44,34 @@ def split_hashes_for_protocol(root, list_dir=None, selection_split="val"):
                     f"Overlapping {a}/{b} split IDs: {sorted(overlap)[:5]}"
                 )
     return hashes
+
+
+def checkpoint_split_hashes_match(expected_hashes, root, list_dir=None,
+                                  selection_split="val"):
+    """Compare against legacy checkpoint hashes, ignoring ONLY line endings.
+
+    Checkpoint files historically store SHA256 of raw train/val/test TXT bytes.
+    Windows writes CRLF, Linux usually LF. Preserve those old hashes and
+    reject any substantive file-content difference. Duplicate/overlap checks
+    are still performed by split_hashes_for_protocol before comparing.
+    """
+    actual = split_hashes_for_protocol(root, list_dir, selection_split)
+    if actual == expected_hashes:
+        return True
+    if not isinstance(expected_hashes, dict) or actual.keys() != expected_hashes.keys():
+        return False
+
+    directory = Path(list_dir) if list_dir is not None else Path(root)
+    for split, expected in expected_hashes.items():
+        raw = (directory / f"{split}.txt").read_bytes()
+        # Normalize only CRLF to LF; retain exact IDs, order, whitespace
+        # other than line-ending bytes, BOM and final-newline presence.
+        lf = raw.replace(b"\r\n", b"\n")
+        crlf = lf.replace(b"\n", b"\r\n")
+        possible = {
+            hashlib.sha256(lf).hexdigest(),
+            hashlib.sha256(crlf).hexdigest(),
+        }
+        if expected not in possible:
+            return False
+    return True
