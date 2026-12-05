@@ -33,6 +33,7 @@ import torch
 from torch.utils.data import DataLoader, Subset
 
 from datasets.rgb_binary import RGBBinaryDataset
+from datasets.split_protocol import split_hashes_for_protocol
 from train_diffunet_sdf_step import train_step_sdf
 from utils import CeDiceLoss
 
@@ -156,7 +157,7 @@ def make_loaders(args):
     else:
         training = source
         validation = RGBBinaryDataset(
-            args.data_path, "val", list_dir=args.list_dir,
+            args.data_path, args.selection_split, list_dir=args.list_dir,
             output_size=(args.size, args.size), augment=False
         )
     params = dict(num_workers=args.num_workers, pin_memory=(args.device == "cuda"))
@@ -256,13 +257,15 @@ def experiment_config(args, split_sha):
         config["val_interval"] = args.val_interval
     if args.uncer_samples != 3:
         config["uncer_samples"] = args.uncer_samples
+    if args.selection_split != "val":
+        config["selection_split"] = args.selection_split
     return config
 
 
 def run(args):
     validate_args(args)
     seed_everything(args.seed)
-    sha = split_hashes(args.data_path, args.list_dir)
+    sha = split_hashes_for_protocol(args.data_path, args.list_dir, args.selection_split)
     config = experiment_config(args, sha)
     output_dir = Path(args.output_dir).resolve()
     if args.resume is None and output_dir.exists() and any(output_dir.iterdir()):
@@ -304,7 +307,9 @@ def run(args):
           "TRAIN IMAGES:", len(train_loader.dataset),
           "EVAL IMAGES:", len(eval_loader.dataset), flush=True)
     print("EVALUATION:", "train-subset fit Dice (not validation)" if args.mode == "overfit"
-          else "val.txt DDIM Dice", flush=True)
+          else f"{args.selection_split}.txt DDIM Dice", flush=True)
+    if args.mode == "train" and args.selection_split == "test":
+        print("WARNING: Test set selected best.pt; metrics are exploratory, not independent.", flush=True)
 
     history_file = output_dir / "history.jsonl"
     for epoch in range(epoch_start, args.epochs + 1):
@@ -343,6 +348,7 @@ def run(args):
             "elapsed_seconds": float(time.perf_counter() - start),
             "train_seconds": float(train_seconds),
             "validation_seconds": float(validation_seconds),
+            "selection_split": args.selection_split,
             "did_validate": bool(should_validate),
             **metrics,
             **{key: float(np.mean([r[key] for r in batch_reports]))
@@ -380,6 +386,8 @@ def make_parser():
     parser.add_argument("--dataset", choices=("glas", "bus", "busi", "cvc"), required=True)
     parser.add_argument("--data-path", required=True)
     parser.add_argument("--list-dir", default=None)
+    parser.add_argument("--selection-split", choices=("val", "test"), default="val",
+                        help="Select best.pt on val (independent test) or test (exploratory)")
     parser.add_argument("--variant", choices=VARIANTS, default="gcf_residual")
     parser.add_argument("--mode", choices=("overfit", "train"), default="overfit")
     parser.add_argument("--output-dir", required=True)
