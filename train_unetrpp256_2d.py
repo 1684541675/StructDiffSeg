@@ -27,9 +27,10 @@ import torch
 from torch.utils.data import DataLoader, Subset
 
 from datasets.rgb_binary import RGBBinaryDataset
+from datasets.split_protocol import split_hashes_for_protocol
 from models.UNETRPP256.adapter import build_unetrpp256
 from train_sdf_2d import (
-    binary_case_metrics, capture_rng, restore_rng, seed_everything, split_hashes
+    binary_case_metrics, capture_rng, restore_rng, seed_everything
 )
 from utils import CeDiceLoss
 
@@ -39,6 +40,8 @@ def make_parser():
     parser.add_argument("--dataset", choices=("glas", "bus", "busi", "cvc"), required=True)
     parser.add_argument("--data-path", required=True)
     parser.add_argument("--list-dir", default=None)
+    parser.add_argument("--selection-split", choices=("val", "test"), default="val",
+                        help="Select best.pt on val (independent test) or test (exploratory)")
     parser.add_argument("--mode", choices=("train", "overfit"), default="train")
     parser.add_argument("--output-dir", required=True)
     parser.add_argument("--resume", default=None)
@@ -77,7 +80,7 @@ def validate_args(args):
 
 
 def get_config(args, hashes):
-    return {
+    config = {
         "architecture": "UNETRPP256",
         "dataset": args.dataset,
         "data_path": str(Path(args.data_path).resolve()),
@@ -102,6 +105,9 @@ def get_config(args, hashes):
         "lr": args.lr,
         "weight_decay": args.weight_decay,
     }
+    if args.selection_split != "val":
+        config["selection_split"] = args.selection_split
+    return config
 
 
 def make_loaders(args):
@@ -117,7 +123,7 @@ def make_loaders(args):
     else:
         training = train_data
         validation = RGBBinaryDataset(
-            args.data_path, "val", list_dir=args.list_dir,
+            args.data_path, args.selection_split, list_dir=args.list_dir,
             output_size=(args.size, args.size), augment=False
         )
     kwargs = dict(
@@ -157,7 +163,7 @@ def validate(model, loader, device):
 def run(args):
     validate_args(args)
     seed_everything(args.seed)
-    hashes = split_hashes(args.data_path, args.list_dir)
+    hashes = split_hashes_for_protocol(args.data_path, args.list_dir, args.selection_split)
     config = get_config(args, hashes)
     folder = Path(args.output_dir).resolve()
     if args.resume is None and folder.exists() and any(folder.iterdir()):
@@ -198,8 +204,10 @@ def run(args):
         )
 
     print(f"UNETRPP256 | {args.dataset} | {args.mode} | "
-          f"train={len(train_loader.dataset)}, validation={len(val_loader.dataset)}",
+          f"train={len(train_loader.dataset)}, selection_split={args.selection_split}, selected_cases={len(val_loader.dataset)}",
           flush=True)
+    if args.mode == "train" and args.selection_split == "test":
+        print("WARNING: Test selected best.pt; scores are exploratory, not independent.", flush=True)
     if args.mode == "overfit":
         print("OVERFIT: evaluation is on training samples, not held-out validation",
               flush=True)
@@ -251,6 +259,7 @@ def run(args):
             "train_seconds": float(train_seconds),
             "validation_seconds": float(validation_seconds),
             "did_validate": bool(perform_validation),
+            "selection_split": args.selection_split,
             **metrics,
         }
         with (folder / "history.jsonl").open("a", encoding="utf-8") as file:
