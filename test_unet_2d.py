@@ -31,7 +31,7 @@ from train_sdf_2d import binary_case_metrics
 
 
 @torch.inference_mode()
-def run_test(checkpoint, *, data_path=None, device="cuda", output_dir=None):
+def run_test(checkpoint, *, data_path=None, list_dir=None, device="cuda", output_dir=None):
     if device not in ("cpu", "cuda"):
         raise ValueError("device must be cpu or cuda")
     if device == "cuda" and not torch.cuda.is_available():
@@ -51,7 +51,11 @@ def run_test(checkpoint, *, data_path=None, device="cuda", output_dir=None):
 
     root = Path(data_path if data_path is not None else config["data_path"]).resolve()
     selection_split = config.get("selection_split", "val")
-    hashes = split_hashes_for_protocol(root, config.get("list_dir"), selection_split)
+    # The checkpoint may have been trained on a different OS, with an absolute
+    # list_dir path that does not exist on this machine. An explicit override
+    # changes only where the lists are read, never which IDs are accepted.
+    resolved_list_dir = list_dir if list_dir is not None else config.get("list_dir")
+    hashes = split_hashes_for_protocol(root, resolved_list_dir, selection_split)
     if hashes != config["split_sha256"]:
         raise ValueError("Dataset split lists differ from checkpoint configuration")
     if selection_split == "test":
@@ -59,7 +63,7 @@ def run_test(checkpoint, *, data_path=None, device="cuda", output_dir=None):
               "scores below are exploratory, not independent test estimates.", flush=True)
 
     dataset = RGBBinaryDataset(
-        root, split="test", list_dir=config.get("list_dir"),
+        root, split="test", list_dir=resolved_list_dir,
         output_size=(int(config["size"]), int(config["size"])), augment=False
     )
     model = UNet(in_channels=3, num_classes=2,
@@ -169,9 +173,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", required=True)
     parser.add_argument("--data-path", default=None)
+    parser.add_argument("--list-dir", default=None,
+                        help="Override the split-list directory saved in checkpoint (e.g., Linux to Windows)")
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cuda")
     parser.add_argument("--output-dir", default=None)
     args = parser.parse_args()
     result = run_test(args.checkpoint, data_path=args.data_path,
-                      device=args.device, output_dir=args.output_dir)
+                      list_dir=args.list_dir, device=args.device, output_dir=args.output_dir)
     print(json.dumps(result, indent=2, ensure_ascii=False, allow_nan=False))
