@@ -25,7 +25,7 @@ import torch
 from scipy.ndimage import binary_erosion, distance_transform_edt
 
 from datasets.rgb_binary import RGBBinaryDataset
-from datasets.split_protocol import split_hashes_for_protocol
+from datasets.split_protocol import checkpoint_split_hashes_match
 from preview_sdf_2d import save_case_images
 from train_sdf_2d import binary_case_metrics, build_model
 
@@ -59,7 +59,7 @@ def symmetric_hd95_px(prediction, reference):
 
 
 @torch.inference_mode()
-def run_test(checkpoint, *, data_path=None, device="cuda", output_dir=None):
+def run_test(checkpoint, *, data_path=None, list_dir=None, device="cuda", output_dir=None):
     """Run a one-time, full-split binary evaluation with labels used only for metrics."""
     if device not in ("cpu", "cuda"):
         raise ValueError("device must be cpu or cuda")
@@ -79,14 +79,16 @@ def run_test(checkpoint, *, data_path=None, device="cuda", output_dir=None):
         raise ValueError("Formal test requires a --mode train checkpoint, not --mode overfit")
     root = Path(data_path if data_path is not None else config["data_path"]).resolve()
     selection_split = config.get("selection_split", "val")
-    actual_hashes = split_hashes_for_protocol(root, config.get("list_dir"), selection_split)
-    if actual_hashes != config["split_sha256"]:
+    resolved_list_dir = list_dir if list_dir is not None else config.get("list_dir")
+    if not checkpoint_split_hashes_match(
+        config["split_sha256"], root, resolved_list_dir, selection_split
+    ):
         raise ValueError("Dataset split lists differ from the checkpoint configuration")
     if selection_split == "test":
         print("WARNING: test.txt selected this checkpoint; scores are exploratory.", flush=True)
 
     dataset = RGBBinaryDataset(
-        root, split="test", list_dir=config.get("list_dir"),
+        root, split="test", list_dir=resolved_list_dir,
         output_size=(int(config["size"]), int(config["size"])), augment=False
     )
     model = build_model(config["variant"], config["ddim_steps"]).to(device)
@@ -203,12 +205,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", required=True)
     parser.add_argument("--data-path", default=None)
+    parser.add_argument("--list-dir", default=None,
+                        help="Override the checkpoint split-list directory for cross-OS evaluation")
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cuda")
     parser.add_argument("--output-dir", default=None)
     args = parser.parse_args()
     report = run_test(
         args.checkpoint, data_path=args.data_path,
-        device=args.device, output_dir=args.output_dir
+        list_dir=args.list_dir, device=args.device, output_dir=args.output_dir
     )
     print(json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False))
 
