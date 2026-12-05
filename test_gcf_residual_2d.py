@@ -25,8 +25,9 @@ import torch
 from scipy.ndimage import binary_erosion, distance_transform_edt
 
 from datasets.rgb_binary import RGBBinaryDataset
+from datasets.split_protocol import split_hashes_for_protocol
 from preview_sdf_2d import save_case_images
-from train_sdf_2d import binary_case_metrics, split_hashes
+from train_sdf_2d import binary_case_metrics
 from models.DiffUNet3201.diffunet.gcf_residual import build_model
 
 
@@ -70,7 +71,7 @@ def run_test(checkpoint, *, data_path=None, device="cuda", output_dir=None):
     if not checkpoint.is_file():
         raise FileNotFoundError(checkpoint)
     if checkpoint.name != "best.pt":
-        raise ValueError("Use the validation-selected best.pt checkpoint for testing")
+        raise ValueError("Use best.pt checkpoint for testing")
 
     # Our trusted trainer checkpoint includes non-tensor optimizer/RNG states.
     state = torch.load(checkpoint, map_location="cpu", weights_only=False)
@@ -78,9 +79,12 @@ def run_test(checkpoint, *, data_path=None, device="cuda", output_dir=None):
     if config["mode"] != "train":
         raise ValueError("Formal test requires a --mode train checkpoint, not --mode overfit")
     root = Path(data_path if data_path is not None else config["data_path"]).resolve()
-    actual_hashes = split_hashes(root, config.get("list_dir"))
+    selection_split = config.get("selection_split", "val")
+    actual_hashes = split_hashes_for_protocol(root, config.get("list_dir"), selection_split)
     if actual_hashes != config["split_sha256"]:
         raise ValueError("Dataset split lists differ from the checkpoint configuration")
+    if selection_split == "test":
+        print("WARNING: test.txt selected this checkpoint; scores are exploratory.", flush=True)
 
     dataset = RGBBinaryDataset(
         root, split="test", list_dir=config.get("list_dir"),
@@ -145,7 +149,10 @@ def run_test(checkpoint, *, data_path=None, device="cuda", output_dir=None):
         "split": "test",
         "checkpoint": str(checkpoint),
         "checkpoint_epoch": int(state["epoch"]),
-        "checkpoint_validation_best_dice": float(state["best_dice"]),
+        "checkpoint_selection_best_dice": float(state["best_dice"]),
+        "checkpoint_validation_best_dice": (float(state["best_dice"]) if selection_split == "val" else None),
+        "selection_split": selection_split,
+        "independent_test": selection_split != "test",
         "variant": config["variant"],
         "dataset": config["dataset"],
         "evaluation_grid": f"{int(config['size'])}x{int(config['size'])}",
@@ -164,10 +171,13 @@ def run_test(checkpoint, *, data_path=None, device="cuda", output_dir=None):
             "exactly one empty: undefined. No physical pixel spacing."
         ),
         "protocol_note": (
-            "Evaluated the complete checkpoint-matched test.txt, which may be "
-            "a custom split rather than official GlaS 85/80. "
-            "GlaS instance labels were binarized; scores are foreground "
-            "semantic segmentation metrics, not instance challenge scores."
+            ("EXPLORATORY: test.txt was used to choose best.pt during training; "
+             "reported scores are not independent held-out test results. ")
+            if selection_split == "test" else
+            ("Independent test.txt, checkpoint selected on val.txt. ")
+        ) + (
+            "Checkpoint-matched test list. GlaS instance labels are binarized; "
+            "foreground semantic metrics, not instance challenge metrics."
         ),
         "cases": rows,
     }
