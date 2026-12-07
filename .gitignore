@@ -28,3 +28,6 @@ results/*.patch
 
 # Generated training logs
 results/**/*.log
+
+# Training outputs and checkpoints
+/runs712/
