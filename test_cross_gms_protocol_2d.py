@@ -8,8 +8,6 @@ from test_gms_protocol_2d import run_test
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", required=True)
-    parser.add_argument("--gms-root", default=None)
-    parser.add_argument("--vae-weights", default=None)
     parser.add_argument("--target-dataset", choices=("bus", "busi"), required=True)
     parser.add_argument("--target-data-path", required=True)
     parser.add_argument("--target-scope", choices=("test", "all"), default="test")

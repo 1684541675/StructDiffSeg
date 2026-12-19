@@ -1,4 +1,0 @@
-omegaconf
-monai
-pytorch-lightning
-einops

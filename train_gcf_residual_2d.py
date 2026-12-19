@@ -274,18 +274,12 @@ def run(args):
 
     train_loader, eval_loader = make_loaders(args)
     device = torch.device(args.device)
-    is_gms = getattr(args, "model", "ours") == "gms"
-    if is_gms:
-        from gms_adapter_2d import build_gms, update_gms
-        model = build_gms(args.gms_assets).to(device)
-        checkpoint_model = model.mapping
-        criterion = None
-    else:
-        model = build_model(args.variant, args.ddim_steps, shared_seed=args.seed).to(device)
-        model.denoise_model.uncer_step = args.uncer_samples
-        checkpoint_model = model
-        criterion = CeDiceLoss(2, [1, 1]).to(device)
-    optimizer = torch.optim.AdamW(checkpoint_model.parameters(), lr=args.lr,
+    model = build_model(args.variant, args.ddim_steps, shared_seed=args.seed).to(device)
+    # Only the training-time, no-grad Monte Carlo uncertainty pass changes.
+    # Model parameters, GCF/SDF blocks and DDIM prediction remain unchanged.
+    model.denoise_model.uncer_step = args.uncer_samples
+    criterion = CeDiceLoss(2, [1, 1]).to(device)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr,
                                   weight_decay=args.weight_decay)
     if hasattr(args, "scheduler"):
         from training_protocol_2d import make_scheduler
@@ -302,7 +296,7 @@ def run(args):
         ckpt = torch.load(args.resume, map_location="cpu", weights_only=False)
         if ckpt["config"] != config:
             raise ValueError("Resume config/split hashes do not match current run")
-        checkpoint_model.load_state_dict(ckpt["model"])
+        model.load_state_dict(ckpt["model"])
         optimizer.load_state_dict(ckpt["optimizer"])
         scheduler.load_state_dict(ckpt["scheduler"])
         epoch_start, best_dice = int(ckpt["epoch"]) + 1, float(ckpt["best_dice"])
@@ -316,12 +310,11 @@ def run(args):
     else:
         config_file.write_text(json.dumps(config, indent=2), encoding="utf-8")
 
-    print("MODE:", args.mode, "VARIANT:", "gms" if is_gms else args.variant,
+    print("MODE:", args.mode, "VARIANT:", args.variant,
           "TRAIN IMAGES:", len(train_loader.dataset),
           "EVAL IMAGES:", len(eval_loader.dataset), flush=True)
     print("EVALUATION:", "train-subset fit Dice (not validation)" if args.mode == "overfit"
-          else f"{getattr(args, 'evaluation_source', args.selection_split + '.txt')} "
-               f"{'GMS' if is_gms else 'DDIM'} Dice", flush=True)
+          else f"{getattr(args, 'evaluation_source', args.selection_split + '.txt')} DDIM Dice", flush=True)
     if args.mode == "train" and args.selection_split == "test":
         print("WARNING: Test set selected best.pt; metrics are exploratory, not independent.", flush=True)
 
@@ -333,16 +326,12 @@ def run(args):
         batch_reports = []
         model.train()
         for batch in train_loader:
-            if is_gms:
-                report = update_gms(batch, model, optimizer,
-                                    w_rec=args.gms_w_rec, w_dice=args.gms_w_dice)
-            else:
-                report = update_batch(
-                    batch, model, criterion, optimizer, variant=args.variant,
-                    epoch=epoch, epochs=args.epochs,
-                    lambda_sdf=args.lambda_sdf, sdf_radius=args.sdf_radius,
-                    lambda_geometry_uncertainty=args.lambda_geometry_uncertainty
-                )
+            report = update_batch(
+                batch, model, criterion, optimizer, variant=args.variant,
+                epoch=epoch, epochs=args.epochs,
+                lambda_sdf=args.lambda_sdf, sdf_radius=args.sdf_radius,
+                lambda_geometry_uncertainty=args.lambda_geometry_uncertainty
+            )
             losses.append(report["loss_total"])
             batch_reports.append(report)
         if not losses:
@@ -373,9 +362,7 @@ def run(args):
             **{key: float(np.mean([r[key] for r in batch_reports]))
                for key in batch_reports[0]},
         }
-        if is_gms:
-            pass
-        elif args.variant == "reliable_geometry":
+        if args.variant == "reliable_geometry":
             for stage, interaction in model.denoise_model.encoder.conditioning.items():
                 row[f"geometry_gamma_stage{stage}"] = float(interaction.gamma.detach().cpu())
         else:
@@ -399,7 +386,7 @@ def run(args):
 
         payload = {
             "epoch": epoch, "best_dice": best_dice, "config": config,
-            "model": checkpoint_model.state_dict(), "optimizer": optimizer.state_dict(),
+            "model": model.state_dict(), "optimizer": optimizer.state_dict(),
             "scheduler": scheduler.state_dict(), "rng": capture_rng(),
         }
         if hasattr(args, "selection_metric"):

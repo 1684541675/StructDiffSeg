@@ -68,8 +68,7 @@ def save_case(directory, index, batch, pred, gt, metrics):
 def run_test(checkpoint, *, data_path=None, output_dir=None, device="cuda",
              cache_mode="ram", num_workers=0, target_dataset=None,
              target_scope="test", target_split_manifest=None,
-             target_train_ratio=0.8, target_val_ratio=0.0, target_split_seed=42,
-             gms_root=None, vae_weights=None):
+             target_train_ratio=0.8, target_val_ratio=0.0, target_split_seed=42):
     checkpoint = Path(checkpoint).resolve()
     if not checkpoint.is_file():
         raise FileNotFoundError(checkpoint)
@@ -115,24 +114,10 @@ def run_test(checkpoint, *, data_path=None, output_dir=None, device="cuda",
         if manifest.get(key) != actual or config.get(key) != actual:
             raise ValueError(f"{key} differs from training environment: {actual}")
 
-    is_gms = config.get("model_family") == "gms"
-    if is_gms:
-        from gms_adapter_2d import build_gms, gms_assets
-        recorded = config["gms_assets"]
-        assets = gms_assets(gms_root or recorded["gms_root"],
-                            vae_weights or (None if gms_root else recorded["vae_weights"]))
-        for key in ("vae_sha256", "gms_source_sha256"):
-            if assets[key] != recorded[key]:
-                raise ValueError(f"GMS asset mismatch: {key}")
-        model = build_gms(assets)
-        model.mapping.load_state_dict(state["model"], strict=True)
-    else:
-        if gms_root is not None or vae_weights is not None:
-            raise ValueError("GMS assets are not used by this checkpoint")
-        from models.DiffUNet3201.diffunet.gcf_residual import build_model
-        model = build_model(config["variant"], config["ddim_steps"],
-                            shared_seed=int(config["seed"]))
-        model.load_state_dict(state["model"], strict=True)
+    from models.DiffUNet3201.diffunet.gcf_residual import build_model
+    model = build_model(config["variant"], config["ddim_steps"],
+                        shared_seed=int(config["seed"]))
+    model.load_state_dict(state["model"], strict=True)
     model.to(device).eval()
     dataset = GMSProtocolDataset(pairs, names, target_dataset or config["dataset"], size,
                                  augment=False, cache_mode=cache_mode)
@@ -187,8 +172,7 @@ def run_test(checkpoint, *, data_path=None, output_dir=None, device="cuda",
         "checkpoint_selection_score": float(state.get("best_selection_score", state["best_dice"])),
         "checkpoint_selected_hard_dice": float(state["best_dice"]),
         "metric_protocol": METRIC_PROTOCOL, "evaluation_grid": [size, size],
-        "hd95_unit": "pixel", "ddim_steps": None if is_gms else int(config["ddim_steps"]),
-        "model_family": "gms" if is_gms else "ours",
+        "hd95_unit": "pixel", "ddim_steps": int(config["ddim_steps"]),
         "evaluation_seed": seed, "test_split_sha256": config["split_sha256"]["test"],
         "data_path": str(root), "output_dir": str(directory),
     })
@@ -222,8 +206,6 @@ def run_test(checkpoint, *, data_path=None, output_dir=None, device="cuda",
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", required=True)
-    parser.add_argument("--gms-root", default=None)
-    parser.add_argument("--vae-weights", default=None)
     parser.add_argument("--data-path", default=None)
     parser.add_argument("--output-dir", default=None)
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cuda")

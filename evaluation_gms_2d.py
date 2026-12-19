@@ -1,7 +1,7 @@
-"""Label-free DDIM or GMS inference using the common binary metrics."""
+"""Label-free DDIM inference using the common binary metric implementation."""
 import torch
 import numpy as np
-from metrics_2d import binary_case_metrics, summarize_metrics, probability_to_mask
+from metrics_2d import binary_case_metrics, summarize_metrics
 
 
 @torch.inference_mode()
@@ -21,26 +21,16 @@ def evaluate_diffusion(model, loader, device, *, seed, on_case=None):
             raise ValueError("DDIM evaluation requires batch_size=1")
         with torch.random.fork_rng(devices=cuda_devices):
             torch.manual_seed(seed + index)
-            if getattr(model, "is_gms", False):
-                probability = model.probability(images)
-                logits = None
-            else:
-                logits = model(images, ddim=True)
-        if logits is None:
-            if probability.shape != (1, 1, *images.shape[2:]):
-                raise ValueError("Unexpected GMS probability shape")
-            prob = probability[0, 0].float().cpu().numpy()
-            pred = probability_to_mask(prob)
-        else:
-            if logits.shape != (1, 2, *images.shape[2:]):
-                raise ValueError("Unexpected DDIM prediction shape")
-            if not torch.isfinite(logits).all().item():
-                raise FloatingPointError("Non-finite DDIM predictions")
-            pred = logits.argmax(dim=1).cpu().numpy()[0]
-            prob = logits.float().softmax(dim=1)[0, 1].cpu().numpy()
+            logits = model(images, ddim=True)
+        if logits.shape != (1, 2, *images.shape[2:]):
+            raise ValueError("Unexpected DDIM prediction shape")
+        if not torch.isfinite(logits).all().item():
+            raise FloatingPointError("Non-finite DDIM predictions")
+        pred = logits.argmax(dim=1).cpu().numpy()[0]
         gt = batch["label"].cpu().numpy()[0]
         row = binary_case_metrics(pred, gt)
         rows.append(row)
+        prob = logits.float().softmax(dim=1)[0, 1].cpu().numpy()
         gt_float = gt.astype(np.float64)
         denominator = float(prob.sum(dtype=np.float64) + gt_float.sum())
         intersection = float((prob * gt_float).sum())

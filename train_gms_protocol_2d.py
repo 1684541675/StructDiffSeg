@@ -26,11 +26,6 @@ from datasets.gms_protocol import (
 def make_parser():
     parser = trainer.make_parser()
     parser.set_defaults(mode="train", selection_split="test")
-    parser.add_argument("--model", choices=("ours", "gms"), default="ours")
-    parser.add_argument("--gms-root", default="../GMS-main")
-    parser.add_argument("--vae-weights", default=None)
-    parser.add_argument("--gms-w-rec", type=float, default=1.0)
-    parser.add_argument("--gms-w-dice", type=float, default=1.0)
     parser.add_argument("--train-ratio", type=float, default=0.8)
     parser.add_argument("--val-ratio", type=float, default=0.0)
     parser.add_argument("--split-seed", type=int, default=42)
@@ -86,12 +81,6 @@ def main(argv=None):
         print(json.dumps({"checked_pairs": len(pairs), "empty_mask_ids": empty},
                          indent=2), flush=True)
         return manifest
-
-    if args.model == "gms":
-        from gms_adapter_2d import gms_assets
-        if not all(math.isfinite(w) and w >= 0 for w in (args.gms_w_rec, args.gms_w_dice)) or args.gms_w_rec + args.gms_w_dice <= 0:
-            raise ValueError("GMS loss weights must be finite, nonnegative, and not both zero")
-        args.gms_assets = gms_assets(args.gms_root, args.vae_weights)
 
     import albumentations as A
     import cv2
@@ -154,14 +143,6 @@ def main(argv=None):
             if options.scheduler == "warmup-cosine" else 0)
         result["min_lr"] = options.min_lr
         result["selection_metric"] = options.selection_metric
-        if options.model == "gms":
-            result.update(model_family="gms", implementation="official_gms_adapter_v1",
-                          variant="gms", gms_assets=options.gms_assets,
-                          gms_w_rec=options.gms_w_rec, gms_w_dice=options.gms_w_dice)
-            for key in ("lambda_sdf", "sdf_radius", "lambda_geometry_uncertainty",
-                        "residual_stage", "gamma_init", "geometry_stages",
-                        "geometry_fusion", "final_prediction", "ddim_steps", "uncer_samples"):
-                result.pop(key, None)
         return result
 
     # Scope all adaptations to this invocation; no model or old script edits.
