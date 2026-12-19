@@ -1,7 +1,7 @@
-# GMS-style experiment protocol — Stage 5 (cross-dataset evaluation)
+# GMS-style experiment protocol — Stage 6 (existing comparison models)
 
-This branch adds a new data path, without modifying model files, old training
-scripts, or original datasets. Adapted from https://github.com/King-HAW/GMS
+This branch adds a shared experiment path without modifying model files or
+original datasets. The GCF trainer is reused with explicit model dispatch. Adapted from https://github.com/King-HAW/GMS
 (main, data/image_dataset.py). It is not a verbatim reproduction of GMS.
 
 - Input: root/images/ID.png and root/masks/ID.png. TXT/PKL files are ignored.
@@ -102,3 +102,28 @@ tests. Shared metrics and training schedule also passed local tests and smoke ru
 the local environment. Cross-dataset code requires its own verification. Compare --cache-mode ram and
 --cache-mode none with identical options and separate output directories.
 Cache statistics are recorded at initial run creation and printed again on resume.
+
+## Existing comparison models
+
+GMS is the inspiration for the protocol, not an integrated model. Supported
+--model values: ours (default), diffunet, pmrnet, spmnet, unetrpp, unet.
+Ours uses --variant as before; comparisons ignore that argument. Diff-UNet
+uses train_sdf_2d.build_model("baseline") and its original two-loss update,
+without SDF/GCF/reliability. PMRNet, SPM5121, UNETRPP256 and UNet reuse the
+constructors from their previous training scripts and CE+Dice. U-Net keeps
+--base-channels 32 by default. SPMNet maps to the existing SPM5121 folder.
+No architecture files are changed. All share data, cache, optimizer schedule,
+selection metric, checkpoints, same-domain and cross-domain evaluation.
+The original independent TXT-based scripts remain available. Dependencies are
+those of the existing models; see environment_record for UNETRPP256.
+
+    python -m unittest discover -s tests -p test_gms_comparison_models_2d.py -v
+    python train_gms_protocol_2d.py --model diffunet --dataset bus --data-path ../bus --size 64 --epochs 2 --batch-size 2 --seed 42 --split-seed 42 --output-dir runs/bus_diffunet_protocol_smoke --device cuda
+    python test_gms_protocol_2d.py --checkpoint runs/bus_diffunet_protocol_smoke/best.pt --data-path ../bus --device cuda
+
+Change --model and output directory for each baseline. Only diffusion models
+use DDIM and uncertainty samples; direct models use logits from model(image).
+Old Ours protocol checkpoints remain supported. New comparison checkpoints
+record model_family and architecture settings. Actual GPU smoke tests of all
+five models are required before formal experiments. Existing legacy comparison
+checkpoints lack the new protocol metadata and must not be treated as equivalent.

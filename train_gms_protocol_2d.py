@@ -9,12 +9,14 @@ GMS-inspired training schedule and checkpoint selection are configurable.
 import json
 import time
 import math
+from functools import partial
 from pathlib import Path
 
 from torch.utils.data import DataLoader
 
 import train_gcf_residual_2d as trainer
 from evaluation_gms_2d import evaluate_diffusion
+from comparison_models_2d import FAMILIES, comparison_config, is_diffusion, validate_comparison
 from metrics_2d import METRIC_PROTOCOL
 from training_protocol_2d import effective_warmup
 from datasets.gms_protocol import (
@@ -26,6 +28,10 @@ from datasets.gms_protocol import (
 def make_parser():
     parser = trainer.make_parser()
     parser.set_defaults(mode="train", selection_split="test")
+    parser.add_argument("--model", choices=FAMILIES, default="ours",
+                        help="Existing model family; --variant applies only to ours")
+    parser.add_argument("--base-channels", type=int, default=32,
+                        help="U-Net stem width (same default as legacy script)")
     parser.add_argument("--train-ratio", type=float, default=0.8)
     parser.add_argument("--val-ratio", type=float, default=0.0)
     parser.add_argument("--split-seed", type=int, default=42)
@@ -57,6 +63,8 @@ def main(argv=None):
         raise ValueError("epochs must be positive and warmup nonnegative")
     if not math.isfinite(args.min_lr) or not 0 <= args.min_lr <= args.lr:
         raise ValueError("Require finite 0 <= min_lr <= lr")
+    if args.model != "ours":
+        validate_comparison(args.model, args.size, args.base_channels)
     pairs = scan_pairs(args.data_path)
     splits = make_split(pairs, args.dataset, args.train_ratio, args.val_ratio,
                         args.split_seed, args.split_policy)
@@ -143,13 +151,14 @@ def main(argv=None):
             if options.scheduler == "warmup-cosine" else 0)
         result["min_lr"] = options.min_lr
         result["selection_metric"] = options.selection_metric
-        return result
+        return comparison_config(result, options)
 
     # Scope all adaptations to this invocation; no model or old script edits.
     trainer.make_loaders = loaders
     trainer.split_hashes_for_protocol = lambda *_: manifest["split_sha256"]
     trainer.experiment_config = config
-    trainer.evaluate = evaluate_diffusion
+    trainer.evaluate = (evaluate_diffusion if is_diffusion(args.model)
+                        else partial(evaluate_diffusion, diffusion=False))
     args.evaluation_source = "code-generated " + args.selection_split + " split"
     print("METRICS:", METRIC_PROTOCOL, f"{args.size}x{args.size} pixels", flush=True)
     print("TRAINING:", json.dumps({

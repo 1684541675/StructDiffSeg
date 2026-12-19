@@ -1,11 +1,11 @@
-"""Label-free DDIM inference using the common binary metric implementation."""
+"""Label-free DDIM or direct-logit inference with the common metrics."""
 import torch
 import numpy as np
 from metrics_2d import binary_case_metrics, summarize_metrics
 
 
 @torch.inference_mode()
-def evaluate_diffusion(model, loader, device, *, seed, on_case=None):
+def evaluate_diffusion(model, loader, device, *, seed, on_case=None, diffusion=True):
     device = torch.device(device)
     model.eval()
     rows = []
@@ -18,14 +18,14 @@ def evaluate_diffusion(model, loader, device, *, seed, on_case=None):
         # This protocol evaluates one image per call to retain the original
         # reproducible per-case DDIM noise sequence.
         if images.shape[0] != 1:
-            raise ValueError("DDIM evaluation requires batch_size=1")
+            raise ValueError("Common evaluation requires batch_size=1")
         with torch.random.fork_rng(devices=cuda_devices):
             torch.manual_seed(seed + index)
-            logits = model(images, ddim=True)
+            logits = model(images, ddim=True) if diffusion else model(images)
         if logits.shape != (1, 2, *images.shape[2:]):
-            raise ValueError("Unexpected DDIM prediction shape")
+            raise ValueError("Unexpected segmentation prediction shape")
         if not torch.isfinite(logits).all().item():
-            raise FloatingPointError("Non-finite DDIM predictions")
+            raise FloatingPointError("Non-finite segmentation predictions")
         pred = logits.argmax(dim=1).cpu().numpy()[0]
         gt = batch["label"].cpu().numpy()[0]
         row = binary_case_metrics(pred, gt)

@@ -114,9 +114,17 @@ def run_test(checkpoint, *, data_path=None, output_dir=None, device="cuda",
         if manifest.get(key) != actual or config.get(key) != actual:
             raise ValueError(f"{key} differs from training environment: {actual}")
 
-    from models.DiffUNet3201.diffunet.gcf_residual import build_model
-    model = build_model(config["variant"], config["ddim_steps"],
-                        shared_seed=int(config["seed"]))
+    from comparison_models_2d import build_comparison, is_diffusion
+    family = config.get("model_family", "ours")
+    diffusion = is_diffusion(family)
+    if family == "ours":
+        from models.DiffUNet3201.diffunet.gcf_residual import build_model
+        model = build_model(config["variant"], config["ddim_steps"],
+                            shared_seed=int(config["seed"]))
+    else:
+        model = build_comparison(family, size, seed=int(config["seed"]),
+                                 ddim_steps=config.get("ddim_steps", 3),
+                                 base_channels=config.get("base_channels", 32))
     model.load_state_dict(state["model"], strict=True)
     model.to(device).eval()
     dataset = GMSProtocolDataset(pairs, names, target_dataset or config["dataset"], size,
@@ -161,7 +169,8 @@ def run_test(checkpoint, *, data_path=None, output_dir=None, device="cuda",
               flush=True)
 
     seed = int(config["seed"]) + 100000
-    summary = evaluate_diffusion(model, loader, device, seed=seed, on_case=collect)
+    summary = evaluate_diffusion(model, loader, device, seed=seed, on_case=collect,
+                                 diffusion=diffusion)
     if [row["case_name"] for row in rows] != names:
         raise RuntimeError("Evaluated case order differs from saved manifest")
     summary.update({
@@ -172,7 +181,8 @@ def run_test(checkpoint, *, data_path=None, output_dir=None, device="cuda",
         "checkpoint_selection_score": float(state.get("best_selection_score", state["best_dice"])),
         "checkpoint_selected_hard_dice": float(state["best_dice"]),
         "metric_protocol": METRIC_PROTOCOL, "evaluation_grid": [size, size],
-        "hd95_unit": "pixel", "ddim_steps": int(config["ddim_steps"]),
+        "hd95_unit": "pixel", "ddim_steps": int(config["ddim_steps"]) if diffusion else None,
+        "model_family": family,
         "evaluation_seed": seed, "test_split_sha256": config["split_sha256"]["test"],
         "data_path": str(root), "output_dir": str(directory),
     })

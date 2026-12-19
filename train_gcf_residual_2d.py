@@ -274,10 +274,17 @@ def run(args):
 
     train_loader, eval_loader = make_loaders(args)
     device = torch.device(args.device)
-    model = build_model(args.variant, args.ddim_steps, shared_seed=args.seed).to(device)
-    # Only the training-time, no-grad Monte Carlo uncertainty pass changes.
-    # Model parameters, GCF/SDF blocks and DDIM prediction remain unchanged.
-    model.denoise_model.uncer_step = args.uncer_samples
+    family = getattr(args, "model", "ours")
+    if family == "ours":
+        model = build_model(args.variant, args.ddim_steps, shared_seed=args.seed).to(device)
+    else:
+        from comparison_models_2d import build_comparison, direct_update
+        model = build_comparison(family, args.size, seed=args.seed,
+                                 ddim_steps=args.ddim_steps,
+                                 base_channels=args.base_channels).to(device)
+    if family in ("ours", "diffunet"):
+        # Only the training-time, no-grad Monte Carlo uncertainty pass changes.
+        model.denoise_model.uncer_step = args.uncer_samples
     criterion = CeDiceLoss(2, [1, 1]).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr,
                                   weight_decay=args.weight_decay)
@@ -310,11 +317,12 @@ def run(args):
     else:
         config_file.write_text(json.dumps(config, indent=2), encoding="utf-8")
 
-    print("MODE:", args.mode, "VARIANT:", args.variant,
+    print("MODE:", args.mode, "VARIANT:", args.variant if family == "ours" else family,
           "TRAIN IMAGES:", len(train_loader.dataset),
           "EVAL IMAGES:", len(eval_loader.dataset), flush=True)
     print("EVALUATION:", "train-subset fit Dice (not validation)" if args.mode == "overfit"
-          else f"{getattr(args, 'evaluation_source', args.selection_split + '.txt')} DDIM Dice", flush=True)
+          else f"{getattr(args, 'evaluation_source', args.selection_split + '.txt')} "
+               f"{'DDIM' if family in ('ours', 'diffunet') else 'direct'} Dice", flush=True)
     if args.mode == "train" and args.selection_split == "test":
         print("WARNING: Test set selected best.pt; metrics are exploratory, not independent.", flush=True)
 
@@ -326,12 +334,19 @@ def run(args):
         batch_reports = []
         model.train()
         for batch in train_loader:
-            report = update_batch(
-                batch, model, criterion, optimizer, variant=args.variant,
-                epoch=epoch, epochs=args.epochs,
-                lambda_sdf=args.lambda_sdf, sdf_radius=args.sdf_radius,
-                lambda_geometry_uncertainty=args.lambda_geometry_uncertainty
-            )
+            if family == "ours":
+                report = update_batch(
+                    batch, model, criterion, optimizer, variant=args.variant,
+                    epoch=epoch, epochs=args.epochs,
+                    lambda_sdf=args.lambda_sdf, sdf_radius=args.sdf_radius,
+                    lambda_geometry_uncertainty=args.lambda_geometry_uncertainty
+                )
+            elif family == "diffunet":
+                from train_sdf_2d import baseline_update as diffunet_update
+                report = diffunet_update(batch, model, criterion, optimizer,
+                                         epoch=epoch, epochs=args.epochs)
+            else:
+                report = direct_update(batch, model, criterion, optimizer)
             losses.append(report["loss_total"])
             batch_reports.append(report)
         if not losses:
@@ -362,7 +377,9 @@ def run(args):
             **{key: float(np.mean([r[key] for r in batch_reports]))
                for key in batch_reports[0]},
         }
-        if args.variant == "reliable_geometry":
+        if family != "ours":
+            pass
+        elif args.variant == "reliable_geometry":
             for stage, interaction in model.denoise_model.encoder.conditioning.items():
                 row[f"geometry_gamma_stage{stage}"] = float(interaction.gamma.detach().cpu())
         else:
