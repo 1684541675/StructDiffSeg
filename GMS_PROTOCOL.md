@@ -1,4 +1,4 @@
-# GMS-style experiment protocol — Stage 1 + RAM cache
+# GMS-style experiment protocol — Stage 2 (shared metrics)
 
 This branch adds a new data path, without modifying model files, old training
 scripts, or original datasets. Adapted from https://github.com/King-HAW/GMS
@@ -23,13 +23,27 @@ scripts, or original datasets. Adapted from https://github.com/King-HAW/GMS
   On Windows/spawn, workers can duplicate RAM caches; start with num-workers 0.
 - split.json in run directory records exact case IDs, split hashes and library
   versions. Existing output directories are not reused except valid resume.
-- Current trainer's AdamW/cosine, losses, model selection, Dice/IoU and DDIM are
-  unchanged; HD95 and GMS-style training/evaluation alignment are later stages.
-  Test selection is exploratory, not independent evaluation.
+- Current trainer's AdamW/cosine, losses, model and DDIM are unchanged.
+  Checkpoint selection still uses mean hard Dice, not the original GMS training
+  script's soft Dice. Test selection is exploratory, not independent evaluation.
+- metrics_2d.py is the common per-case binary metric implementation. DSC and
+  IoU use GMS valid.py foreground overlap formulas and zero-denominator value
+  0 (both empty). Predicted probabilities >0.5 are foreground; two-channel
+  diffusion logits use argmax (ties background). GMS's original 224 grid is
+  not forced: predictions and labels are evaluated at --size, with no second
+  resize. Use identical --size for all compared methods.
+- HD95 is an extension (not from official GMS): 8-connected erosion boundary,
+  pooled symmetric Euclidean surface distances, 95th percentile in grid
+  pixels. Either empty -> undefined (JSON null). History records full-set HD95
+  only if every case is defined, and separately defined-only mean and counts.
+  Metrics are fractions, not percentages; standard deviations use ddof=1.
+  New metric protocol and evaluation grid are recorded in checkpoint config.
+  Old stage-1 checkpoints cannot resume this new metric protocol; use a new run.
 
 Install in the existing StructDiffSeg environment:
     python -m pip install -r requirements-gms-protocol.txt
     python -m unittest discover -s tests -p test_gms_protocol.py -v
+    python -m unittest discover -s tests -p test_gms_metrics_2d.py -v
 
 Run read-only audit (no GPU needed for execution; existing trainer imports apply):
     python train_gms_protocol_2d.py --dataset bus --data-path ../bus --output-dir runs/audit_bus --audit-only
@@ -42,8 +56,7 @@ For independent test, use e.g. --train-ratio 0.7 --val-ratio 0.1
 test scripts still expect TXT files and must not be used for these checkpoints
 without adaptation.
 
-The original stage-1 loader passed local data audits and a two-epoch BUS smoke
-test. RAM cache changes require the expanded unit tests and a new smoke test;
-speedup must be measured rather than assumed. Compare --cache-mode ram and
+The stage-1 loader and RAM cache passed local unit tests and two-epoch BUS smoke
+tests. The new metrics require their own unit tests and smoke run. Compare --cache-mode ram and
 --cache-mode none with identical options and separate output directories.
 Cache statistics are recorded at initial run creation and printed again on resume.

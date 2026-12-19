@@ -307,7 +307,7 @@ def run(args):
           "TRAIN IMAGES:", len(train_loader.dataset),
           "EVAL IMAGES:", len(eval_loader.dataset), flush=True)
     print("EVALUATION:", "train-subset fit Dice (not validation)" if args.mode == "overfit"
-          else f"{args.selection_split}.txt DDIM Dice", flush=True)
+          else f"{getattr(args, 'evaluation_source', args.selection_split + '.txt')} DDIM Dice", flush=True)
     if args.mode == "train" and args.selection_split == "test":
         print("WARNING: Test set selected best.pt; metrics are exploratory, not independent.", flush=True)
 

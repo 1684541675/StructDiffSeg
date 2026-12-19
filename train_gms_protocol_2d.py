@@ -3,8 +3,8 @@
 The old train_cached_2d.py remains available. This entry computes SDF online
 from augmented masks via train_diffunet_sdf_step, not from a pre-augmentation
 cache. RAM image caching is optional and does not change split identity.
-Optimizer, loss, model, DDIM, and metrics remain the original trainer's
-implementation until later protocol stages.
+Optimizer, loss, model and DDIM remain the original trainer's implementation.
+Evaluation uses the shared GMS-style hard overlap and HD95 metric module.
 """
 import json
 import time
@@ -13,6 +13,8 @@ from pathlib import Path
 from torch.utils.data import DataLoader
 
 import train_gcf_residual_2d as trainer
+from evaluation_gms_2d import evaluate_diffusion
+from metrics_2d import METRIC_PROTOCOL
 from datasets.gms_protocol import (
     DATASETS, PROTOCOL, GMSProtocolDataset, make_split, read_pair, scan_pairs,
     split_hashes,
@@ -112,23 +114,30 @@ def main(argv=None):
     original_loaders = trainer.make_loaders
     original_hashes = trainer.split_hashes_for_protocol
     original_config = trainer.experiment_config
+    original_evaluate = trainer.evaluate
 
     def config(options, hashes):
         result = original_config(options, hashes)
         result.update({k: v for k, v in manifest.items()
                        if k not in ("splits", "split_sha256", "dataset")})
+        result["metric_protocol"] = METRIC_PROTOCOL
+        result["evaluation_grid"] = [options.size, options.size]
         return result
 
     # Scope all adaptations to this invocation; no model or old script edits.
     trainer.make_loaders = loaders
     trainer.split_hashes_for_protocol = lambda *_: manifest["split_sha256"]
     trainer.experiment_config = config
+    trainer.evaluate = evaluate_diffusion
+    args.evaluation_source = "code-generated " + args.selection_split + " split"
+    print("METRICS:", METRIC_PROTOCOL, f"{args.size}x{args.size} pixels", flush=True)
     try:
         result = trainer.run(args)
     finally:
         trainer.make_loaders = original_loaders
         trainer.split_hashes_for_protocol = original_hashes
         trainer.experiment_config = original_config
+        trainer.evaluate = original_evaluate
     print(json.dumps(result, indent=2, ensure_ascii=False), flush=True)
     return result
 
