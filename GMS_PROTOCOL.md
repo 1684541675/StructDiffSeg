@@ -1,4 +1,4 @@
-# GMS-style experiment protocol — Stage 2 (shared metrics)
+# GMS-style experiment protocol — Stage 3 (training schedule)
 
 This branch adds a new data path, without modifying model files, old training
 scripts, or original datasets. Adapted from https://github.com/King-HAW/GMS
@@ -23,9 +23,20 @@ scripts, or original datasets. Adapted from https://github.com/King-HAW/GMS
   On Windows/spawn, workers can duplicate RAM caches; start with num-workers 0.
 - split.json in run directory records exact case IDs, split hashes and library
   versions. Existing output directories are not reused except valid resume.
-- Current trainer's AdamW/cosine, losses, model and DDIM are unchanged.
-  Checkpoint selection still uses mean hard Dice, not the original GMS training
-  script's soft Dice. Test selection is exploratory, not independent evaluation.
+- AdamW, model losses and DDIM stay unchanged. The new entry defaults to
+  GMS-inspired linear warmup + cosine decay (5 warmup epochs, shortened to
+  at most epochs-1 for smoke tests, nonzero first LR). --scheduler cosine
+  disables warmup. --lr and --weight-decay retain the original 1e-3/1e-2
+  defaults; use --lr 0.002 to match GMS's configured peak LR.
+- Default checkpoint selection is --selection-metric mean_soft_dice,
+  calculated per image from foreground softmax probabilities of accumulated
+  DDIM logits. --selection-metric mean_dice selects by hard Dice instead.
+  Both are logged; best_dice in checkpoint/return is the hard Dice at the
+  selected checkpoint, best_selection_score is the selection score.
+  best.pt/last.pt and full optimizer/RNG resume are retained. Test selection
+  is exploratory, not independent evaluation. Unlike GMS, no latent losses
+  or auxiliary best-loss checkpoints are added; drop_last remains False.
+  New protocol settings require a new run, not resuming a Stage-2 checkpoint.
 - metrics_2d.py is the common per-case binary metric implementation. DSC and
   IoU use GMS valid.py foreground overlap formulas and zero-denominator value
   0 (both empty). Predicted probabilities >0.5 are foreground; two-channel
@@ -44,6 +55,7 @@ Install in the existing StructDiffSeg environment:
     python -m pip install -r requirements-gms-protocol.txt
     python -m unittest discover -s tests -p test_gms_protocol.py -v
     python -m unittest discover -s tests -p test_gms_metrics_2d.py -v
+    python -m unittest discover -s tests -p test_gms_training_2d.py -v
 
 Run read-only audit (no GPU needed for execution; existing trainer imports apply):
     python train_gms_protocol_2d.py --dataset bus --data-path ../bus --output-dir runs/audit_bus --audit-only

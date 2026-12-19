@@ -1,5 +1,6 @@
 """Label-free DDIM inference using the common binary metric implementation."""
 import torch
+import numpy as np
 from metrics_2d import binary_case_metrics, summarize_metrics
 
 
@@ -8,6 +9,7 @@ def evaluate_diffusion(model, loader, device, *, seed):
     device = torch.device(device)
     model.eval()
     rows = []
+    soft_scores = []
     cuda_devices = ([device.index if device.index is not None
                      else torch.cuda.current_device()]
                     if device.type == "cuda" else [])
@@ -27,4 +29,11 @@ def evaluate_diffusion(model, loader, device, *, seed):
         pred = logits.argmax(dim=1).cpu().numpy()[0]
         gt = batch["label"].cpu().numpy()[0]
         rows.append(binary_case_metrics(pred, gt))
-    return summarize_metrics(rows)
+        prob = logits.float().softmax(dim=1)[0, 1].cpu().numpy()
+        gt_float = gt.astype(np.float64)
+        denominator = float(prob.sum(dtype=np.float64) + gt_float.sum())
+        intersection = float((prob * gt_float).sum())
+        soft_scores.append(2 * intersection / denominator if denominator else 0.0)
+    result = summarize_metrics(rows)
+    result["mean_soft_dice"] = float(np.mean(soft_scores))
+    return result

@@ -281,9 +281,15 @@ def run(args):
     criterion = CeDiceLoss(2, [1, 1]).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr,
                                   weight_decay=args.weight_decay)
-    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
-        optimizer, T_max=args.epochs, eta_min=min(1e-6, args.lr * 0.01)
-    )
+    if hasattr(args, "scheduler"):
+        from training_protocol_2d import make_scheduler
+        scheduler = make_scheduler(optimizer, args)
+    else:
+        scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
+            optimizer, T_max=args.epochs, eta_min=min(1e-6, args.lr * 0.01)
+        )
+    selection_metric = getattr(args, "selection_metric", "mean_dice")
+    best_selection_score = -1.0
 
     epoch_start, best_dice = 1, -1.0
     if args.resume:
@@ -294,6 +300,7 @@ def run(args):
         optimizer.load_state_dict(ckpt["optimizer"])
         scheduler.load_state_dict(ckpt["scheduler"])
         epoch_start, best_dice = int(ckpt["epoch"]) + 1, float(ckpt["best_dice"])
+        best_selection_score = float(ckpt.get("best_selection_score", best_dice))
         restore_rng(ckpt["rng"])
 
     config_file = output_dir / "config.json"
@@ -314,6 +321,7 @@ def run(args):
     history_file = output_dir / "history.jsonl"
     for epoch in range(epoch_start, args.epochs + 1):
         start = time.perf_counter()
+        epoch_lr = float(optimizer.param_groups[0]["lr"])
         losses = []
         batch_reports = []
         model.train()
@@ -361,15 +369,29 @@ def run(args):
             row["residual_gamma"] = float(
                 model.denoise_model.encoder.residual.gamma.detach().cpu()
             )
-        improved = should_validate and metrics["mean_dice"] > best_dice
+        selection_score = metrics[selection_metric] if should_validate else None
+        improved = should_validate and selection_score > best_selection_score
         if improved:
+            best_selection_score = selection_score
             best_dice = metrics["mean_dice"]
+        if hasattr(args, "selection_metric"):
+            row.update({
+                "lr_used": epoch_lr,
+                "lr_next": float(optimizer.param_groups[0]["lr"]),
+                "selection_metric": selection_metric,
+                "selection_score": selection_score,
+                "best_selection_score": best_selection_score,
+                "best_checkpoint_hard_dice": best_dice,
+            })
 
         payload = {
             "epoch": epoch, "best_dice": best_dice, "config": config,
             "model": model.state_dict(), "optimizer": optimizer.state_dict(),
             "scheduler": scheduler.state_dict(), "rng": capture_rng(),
         }
+        if hasattr(args, "selection_metric"):
+            payload["selection_metric"] = selection_metric
+            payload["best_selection_score"] = best_selection_score
         torch.save(payload, output_dir / "last.pt")
         if improved:
             torch.save(payload, output_dir / "best.pt")
@@ -377,8 +399,12 @@ def run(args):
             stream.write(json.dumps(row, ensure_ascii=False) + "\n")
         print(json.dumps(row, ensure_ascii=False), flush=True)
 
-    return {"output_dir": str(output_dir), "last_epoch": args.epochs,
-            "best_dice": best_dice, "mode": args.mode}
+    result = {"output_dir": str(output_dir), "last_epoch": args.epochs,
+              "best_dice": best_dice, "mode": args.mode}
+    if hasattr(args, "selection_metric"):
+        result.update(selection_metric=selection_metric,
+                      best_selection_score=best_selection_score)
+    return result
 
 
 def make_parser():
