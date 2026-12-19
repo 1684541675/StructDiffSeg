@@ -1,4 +1,4 @@
-# GMS-style experiment protocol — Stage 4 (checkpoint evaluation)
+# GMS-style experiment protocol — Stage 5 (cross-dataset evaluation)
 
 This branch adds a new data path, without modifying model files, old training
 scripts, or original datasets. Adapted from https://github.com/King-HAW/GMS
@@ -77,10 +77,28 @@ images/, ground_truth/, predictions/ (evaluation-size PNGs). Output folders
 must be empty; use --output-dir for another evaluation. The saved test split
 is independent of checkpoint selection only if selection_split was val.
 The existing smoke checkpoint used test selection; its results are exploratory.
-Split checks verify IDs/order, not the contents of the PNG files. Cross-dataset
-evaluation is a separate next stage.
+Split checks verify IDs/order, not the contents of the PNG files.
+
+Cross-dataset evaluation (BUS <-> BUSI, no target training or checkpoint selection):
+
+    python -m unittest discover -s tests -p test_gms_cross_domain_2d.py -v
+    python test_cross_gms_protocol_2d.py --checkpoint runs/bus_gms_protocol_smoke_training/best.pt --target-dataset busi --target-data-path ../busi --device cuda
+
+Defaults: target test split generated with train ratio 0.8, val ratio 0,
+split seed 42 (129 BUSI or 33 BUS cases on the current datasets).
+Use --target-split-manifest PATH to reuse an existing target run's exact
+test IDs, or --target-scope all to evaluate every target case (distinct
+protocol; do not mix scores with test-only results). Generated target splits
+support --target-train-ratio, --target-val-ratio and --target-split-seed.
+The source checkpoint and source split manifest are required, not source PNGs.
+The source grid, model, DDIM settings, and metric protocol are preserved.
+The default output is cross_bus_to_busi_test (or the reverse) beside the
+checkpoint, with target_split.json, metrics.csv, summary.json and PNG folders.
+Source-domain test selection is reported separately; target independence
+cannot be certified from code alone (e.g. prior tuning or dataset overlap).
 
 The stage-1 loader and RAM cache passed local unit tests and two-epoch BUS smoke
-tests. Shared metrics and training schedule also passed local tests and smoke runs. Standalone evaluation requires its own verification. Compare --cache-mode ram and
+tests. Shared metrics and training schedule also passed local tests and smoke runs. Standalone evaluation reproduced the BUS smoke checkpoint metrics exactly in
+the local environment. Cross-dataset code requires its own verification. Compare --cache-mode ram and
 --cache-mode none with identical options and separate output directories.
 Cache statistics are recorded at initial run creation and printed again on resume.

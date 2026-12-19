@@ -66,7 +66,9 @@ def save_case(directory, index, batch, pred, gt, metrics):
 
 
 def run_test(checkpoint, *, data_path=None, output_dir=None, device="cuda",
-             cache_mode="ram", num_workers=0):
+             cache_mode="ram", num_workers=0, target_dataset=None,
+             target_scope="test", target_split_manifest=None,
+             target_train_ratio=0.8, target_val_ratio=0.0, target_split_seed=42):
     checkpoint = Path(checkpoint).resolve()
     if not checkpoint.is_file():
         raise FileNotFoundError(checkpoint)
@@ -78,9 +80,29 @@ def run_test(checkpoint, *, data_path=None, output_dir=None, device="cuda",
     config = state["config"]
     manifest_path = checkpoint.parent / "split.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    root = Path(data_path if data_path is not None else config["data_path"]).resolve()
-    pairs = scan_pairs(root)
-    names = checked_test_ids(config, manifest, pairs)
+    cross_domain = target_dataset is not None
+    target_record = None
+    if cross_domain:
+        if data_path is None:
+            raise ValueError("Cross-dataset evaluation requires an explicit target data path")
+        if config["dataset"] not in ("bus", "busi") or target_dataset not in ("bus", "busi") or target_dataset == config["dataset"]:
+            raise ValueError("Cross-dataset evaluation supports BUS <-> BUSI only")
+        source_ids = [name for ids in manifest["splits"].values() for name in ids]
+        # Validate the saved source protocol without requiring source PNGs.
+        checked_test_ids(config, manifest, set(source_ids))
+        root = Path(data_path).resolve()
+        if root == Path(config["data_path"]).resolve():
+            raise ValueError("Target path must differ from the source training path")
+        pairs = scan_pairs(root)
+        from cross_domain_protocol_2d import resolve_target
+        names, target_record = resolve_target(
+            pairs, target_dataset, scope=target_scope,
+            manifest_path=target_split_manifest, train_ratio=target_train_ratio,
+            val_ratio=target_val_ratio, seed=target_split_seed)
+    else:
+        root = Path(data_path if data_path is not None else config["data_path"]).resolve()
+        pairs = scan_pairs(root)
+        names = checked_test_ids(config, manifest, pairs)
     size = int(config["size"])
     if config.get("evaluation_grid") != [size, size]:
         raise ValueError("Checkpoint evaluation grid mismatch")
@@ -97,18 +119,22 @@ def run_test(checkpoint, *, data_path=None, output_dir=None, device="cuda",
                         shared_seed=int(config["seed"]))
     model.load_state_dict(state["model"], strict=True)
     model.to(device).eval()
-    dataset = GMSProtocolDataset(pairs, names, config["dataset"], size,
+    dataset = GMSProtocolDataset(pairs, names, target_dataset or config["dataset"], size,
                                  augment=False, cache_mode=cache_mode)
     loader = DataLoader(dataset, batch_size=1, shuffle=False, drop_last=False,
                         num_workers=num_workers, pin_memory=device == "cuda")
 
+    default_output = (f"cross_{config['dataset']}_to_{target_dataset}_{target_scope}"
+                      if cross_domain else "test_results")
     directory = (Path(output_dir).resolve() if output_dir is not None
-                 else checkpoint.parent / "test_results")
+                 else checkpoint.parent / default_output)
     if directory.exists() and any(directory.iterdir()):
         raise FileExistsError(f"Nonempty evaluation directory: {directory}")
     # Never put evaluation artifacts in the original dataset directory.
-    if directory == root or root in directory.parents:
-        raise ValueError("Evaluation output must be outside the dataset directory")
+    source_root = Path(config["data_path"]).resolve()
+    if (directory == root or root in directory.parents or
+            directory == source_root or source_root in directory.parents):
+        raise ValueError("Evaluation output must be outside dataset directories")
     directory.mkdir(parents=True, exist_ok=True)
     for folder in ("images", "ground_truth", "predictions"):
         (directory / folder).mkdir()
@@ -116,8 +142,14 @@ def run_test(checkpoint, *, data_path=None, output_dir=None, device="cuda",
     selection_split = config.get("selection_split", "val")
     independent = selection_split == "val"
     if not independent:
-        print("WARNING: test selected the checkpoint; this is exploratory, "
+        print("WARNING: source test selected the checkpoint; source-domain scores "
+              "are exploratory. No target selection is performed." if cross_domain
+              else "WARNING: test selected the checkpoint; this is exploratory, "
               "not independent held-out evaluation.", flush=True)
+    if cross_domain:
+        (directory / "target_split.json").write_text(
+            json.dumps(target_record, ensure_ascii=False, indent=2, allow_nan=False),
+            encoding="utf-8")
     rows = []
     def collect(index, batch, pred, gt, metrics):
         row = save_case(directory, index, batch, pred, gt, metrics)
@@ -144,6 +176,24 @@ def run_test(checkpoint, *, data_path=None, output_dir=None, device="cuda",
         "evaluation_seed": seed, "test_split_sha256": config["split_sha256"]["test"],
         "data_path": str(root), "output_dir": str(directory),
     })
+    if cross_domain:
+        # Source selection and target evaluation independence are distinct.
+        # We cannot verify patient-level overlap or prior target tuning.
+        summary.update({
+            "split": target_scope, "dataset": target_dataset,
+            "source_dataset": config["dataset"], "target_dataset": target_dataset,
+            "evaluation_type": "cross_dataset",
+            "source_selection_split": selection_split,
+            "source_independent_test_split": independent,
+            "independent_test_split": None,
+            "target_used_for_selection_by_this_script": False,
+            "target_used_for_training_by_this_script": False,
+            "source_test_split_sha256": config["split_sha256"]["test"],
+            "target_case_sha256": target_record["evaluation_case_sha256"],
+            "target_split_origin": target_record["origin"],
+            "target_scope": target_scope,
+        })
+        summary.pop("test_split_sha256")
     with (directory / "metrics.csv").open("w", encoding="utf-8-sig", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
         writer.writeheader()
