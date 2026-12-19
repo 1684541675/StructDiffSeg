@@ -3,7 +3,9 @@
 Only root/images and root/masks are read; no split files or PNGs are written.
 Spatial augmentation follows King-HAW/GMS data/image_dataset.py. Albumentations
 2.x is used with explicit interpolation/border settings. Binary mask handling
-is adapted for BUS/BUSI and GlaS instance labels.
+is adapted for BUS/BUSI and GlaS instance labels. Optional eager RAM caching
+keeps training inputs at original resolution and caches deterministic evaluation
+outputs without changing augmentation or SDF semantics.
 """
 import hashlib
 import json
@@ -138,28 +140,64 @@ def make_transforms(size, augment):
 
 
 class GMSProtocolDataset(Dataset):
-    def __init__(self, pairs, names, dataset, size, augment=False):
+    """Cache raw uint8 training pairs or fully preprocessed evaluation pairs.
+
+    Cache lifetime is one dataset instance. Recreate it when source PNGs change.
+    Spawned DataLoader workers may each hold their own cache copy.
+    """
+
+    def __init__(self, pairs, names, dataset, size, augment=False, cache_mode="ram"):
+        if cache_mode not in ("ram", "none"):
+            raise ValueError("cache_mode must be ram or none")
         self.pairs = pairs
         self.names = list(names)
         self.dataset = dataset
         self.augment = bool(augment)
+        self.cache_mode = cache_mode
         self.transform = make_transforms(size, self.augment)
+        self._cache = None
+        self.cache_nbytes = 0
+        if cache_mode == "ram":
+            cache = []
+            for name in self.names:
+                image, mask = read_pair(self.pairs[name], self.dataset)
+                if not self.augment:
+                    image, mask = self._prepare(image, mask)
+                image.setflags(write=False)
+                mask.setflags(write=False)
+                cache.append((image, mask))
+                self.cache_nbytes += image.nbytes + mask.nbytes
+            self._cache = tuple(cache)
 
     def __len__(self):
         return len(self.names)
 
-    def __getitem__(self, index):
-        name = self.names[index]
-        image, mask = read_pair(self.pairs[name], self.dataset)
+    def _prepare(self, image, mask):
+        # Match the uncached preprocessing exactly; train geometry is augmented
+        # at original resolution, before resize. Protect cached masks from
+        # possible in-place transforms. Normalization makes a fresh RGB array.
         image = image.astype(np.float32) / 255.0
         if self.augment:
-            # Draw from NumPy RNG, seeded by the trainer/DataLoader workers.
             self.transform.set_random_seed(int(np.random.randint(0, 2**32, dtype=np.uint32)))
+            mask = mask.copy()
         sample = self.transform(image=image, mask=mask)
+        return (
+            np.ascontiguousarray(sample["image"].transpose(2, 0, 1), dtype=np.float32),
+            np.ascontiguousarray(sample["mask"] > 0, dtype=np.uint8),
+        )
+
+    def __getitem__(self, index):
+        name = self.names[index]
+        if self._cache is None:
+            image, mask = self._prepare(*read_pair(self.pairs[name], self.dataset))
+        elif self.augment:
+            image, mask = self._prepare(*self._cache[index])
+        else:
+            image, mask = self._cache[index]
+        # Return fresh writable tensors, even for deterministic cached samples.
+        # Do not quantize normalized evaluation RGB: interpolation is float32.
         return {
-            "image": torch.from_numpy(np.ascontiguousarray(
-                sample["image"].transpose(2, 0, 1), dtype=np.float32)),
-            "label": torch.from_numpy(np.ascontiguousarray(
-                sample["mask"] > 0, dtype=np.int64)),
+            "image": torch.from_numpy(np.array(image, dtype=np.float32, order="C", copy=True)),
+            "label": torch.from_numpy(np.array(mask, dtype=np.int64, order="C", copy=True)),
             "case_name": name,
         }

@@ -1,5 +1,8 @@
 import tempfile
 import unittest
+from unittest.mock import patch
+
+import torch
 from pathlib import Path
 
 import numpy as np
@@ -52,6 +55,55 @@ class TestGMSProtocol(unittest.TestCase):
             Image.fromarray(mask).save(root / "masks" / "unpaired.png")
             with self.assertRaises(ValueError):
                 scan_pairs(root)
+
+    def test_ram_cache_matches_uncached_and_never_reloads(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "images").mkdir()
+            (root / "masks").mkdir()
+            rng = np.random.default_rng(123)
+            image = rng.integers(0, 256, (43, 31, 3), dtype=np.uint8)
+            mask = np.zeros((43, 31), dtype=np.uint8)
+            mask[4:30, 6:20] = 255
+            Image.fromarray(image).save(root / "images" / "a.png")
+            Image.fromarray(mask).save(root / "masks" / "a.png")
+            pairs = scan_pairs(root)
+            for augment in (False, True):
+                with self.subTest(augment=augment):
+                    uncached = GMSProtocolDataset(pairs, ["a"], "bus", 64,
+                                                  augment, cache_mode="none")
+                    cached = GMSProtocolDataset(pairs, ["a"], "bus", 64,
+                                                augment, cache_mode="ram")
+                    self.assertEqual(uncached.cache_nbytes, 0)
+                    self.assertGreater(cached.cache_nbytes, 0)
+                    if augment:
+                        self.assertEqual(cached.cache_nbytes, 43 * 31 * 4)
+                    else:
+                        self.assertEqual(cached.cache_nbytes, 64 * 64 * 13)
+                    state = np.random.get_state()
+                    try:
+                        for seed in range(8):
+                            np.random.seed(seed)
+                            expected = uncached[0]
+                            np.random.seed(seed)
+                            with patch("datasets.gms_protocol.read_pair",
+                                       side_effect=AssertionError("Disk read after RAM cache")):
+                                actual = cached[0]
+                            self.assertTrue(torch.equal(actual["image"], expected["image"]))
+                            self.assertTrue(torch.equal(actual["label"], expected["label"]))
+                            self.assertEqual(actual["case_name"], expected["case_name"])
+                            actual["image"].fill_(123)
+                            actual["label"].fill_(99)
+                        np.random.seed(7)
+                        actual = cached[0]
+                        self.assertTrue(torch.equal(actual["image"], expected["image"]))
+                        self.assertTrue(torch.equal(actual["label"], expected["label"]))
+                        if not augment:
+                            with patch.object(cached, "_prepare",
+                                              side_effect=AssertionError("Repeated evaluation resize")):
+                                self.assertTrue(torch.equal(cached[0]["image"], expected["image"]))
+                    finally:
+                        np.random.set_state(state)
 
 
 if __name__ == "__main__":

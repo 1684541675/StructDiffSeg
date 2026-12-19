@@ -1,4 +1,4 @@
-# GMS-style experiment protocol — Stage 1
+# GMS-style experiment protocol — Stage 1 + RAM cache
 
 This branch adds a new data path, without modifying model files, old training
 scripts, or original datasets. Adapted from https://github.com/King-HAW/GMS
@@ -12,6 +12,15 @@ scripts, or original datasets. Adapted from https://github.com/King-HAW/GMS
   GlaS labels use nonzero foreground; BUS/BUSI use 0/1 or >=128.
 - Image float32 RGB [0,1], label int64 binary, SDF computed online AFTER all
   augmentation. No precomputed SDF cache. Training and test resize are configurable.
+- Default --cache-mode ram: training caches original-resolution RGB uint8 and
+  binary uint8 mask; normalization, random augmentation and resize still happen
+  per access. Evaluation caches resized float32 RGB and uint8 binary mask.
+  --cache-mode none is the original per-access PNG decode path. Both use the
+  same transforms and return fresh tensors. No cache files are written to
+  datasets, no SDF is cached, and cache choice does not change split identity.
+  Startup logs and cache_stats.json report initialization time and array bytes
+  (not process RSS or worker copies); include startup cost in timing comparisons.
+  On Windows/spawn, workers can duplicate RAM caches; start with num-workers 0.
 - split.json in run directory records exact case IDs, split hashes and library
   versions. Existing output directories are not reused except valid resume.
 - Current trainer's AdamW/cosine, losses, model selection, Dice/IoU and DDIM are
@@ -33,4 +42,8 @@ For independent test, use e.g. --train-ratio 0.7 --val-ratio 0.1
 test scripts still expect TXT files and must not be used for these checkpoints
 without adaptation.
 
-No training performance or local dataset integrity has been verified by this change.
+The original stage-1 loader passed local data audits and a two-epoch BUS smoke
+test. RAM cache changes require the expanded unit tests and a new smoke test;
+speedup must be measured rather than assumed. Compare --cache-mode ram and
+--cache-mode none with identical options and separate output directories.
+Cache statistics are recorded at initial run creation and printed again on resume.

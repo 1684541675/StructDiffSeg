@@ -2,10 +2,12 @@
 
 The old train_cached_2d.py remains available. This entry computes SDF online
 from augmented masks via train_diffunet_sdf_step, not from a pre-augmentation
-cache. Optimizer, loss, model, DDIM, and metrics remain the original trainer's
+cache. RAM image caching is optional and does not change split identity.
+Optimizer, loss, model, DDIM, and metrics remain the original trainer's
 implementation until later protocol stages.
 """
 import json
+import time
 from pathlib import Path
 
 from torch.utils.data import DataLoader
@@ -25,6 +27,8 @@ def make_parser():
     parser.add_argument("--split-seed", type=int, default=42)
     parser.add_argument("--split-policy", choices=("random", "glas-official"),
                         default="random")
+    parser.add_argument("--cache-mode", choices=("ram", "none"), default="ram",
+                        help="Cache decoded training pairs and preprocessed evaluation pairs in RAM")
     parser.add_argument("--audit-only", action="store_true",
                         help="Read all PNG pairs and report splits; do not train or write files")
     return parser
@@ -69,10 +73,24 @@ def main(argv=None):
     manifest["opencv_version"] = cv2.__version__
 
     def loaders(options):
+        started = time.perf_counter()
         training = GMSProtocolDataset(pairs, splits["train"], options.dataset,
-                                      options.size, augment=True)
+                                      options.size, augment=True,
+                                      cache_mode=options.cache_mode)
         evaluation = GMSProtocolDataset(pairs, splits[options.selection_split],
-                                        options.dataset, options.size, augment=False)
+                                        options.dataset, options.size, augment=False,
+                                        cache_mode=options.cache_mode)
+        cache_stats = {
+            "cache_mode": options.cache_mode,
+            "dataset_init_seconds": time.perf_counter() - started,
+            "train_cache_bytes": training.cache_nbytes,
+            "eval_cache_bytes": evaluation.cache_nbytes,
+            "total_cache_mib": (training.cache_nbytes + evaluation.cache_nbytes) / 2**20,
+            "num_workers": options.num_workers,
+        }
+        print("DATA CACHE:", json.dumps(cache_stats), flush=True)
+        if options.cache_mode == "ram" and options.num_workers > 0:
+            print("NOTE: spawned DataLoader workers may each hold a RAM cache copy.", flush=True)
         path = Path(options.output_dir) / "split.json"
         if options.resume:
             if not path.is_file() or json.loads(path.read_text(encoding="utf-8")) != manifest:
@@ -80,6 +98,8 @@ def main(argv=None):
         else:
             path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False),
                             encoding="utf-8")
+            (path.parent / "cache_stats.json").write_text(
+                json.dumps(cache_stats, indent=2), encoding="utf-8")
         params = dict(num_workers=options.num_workers,
                       pin_memory=options.device == "cuda")
         return (
