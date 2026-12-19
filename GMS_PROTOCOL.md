@@ -1,4 +1,4 @@
-# GMS-style experiment protocol — Stage 5 (cross-dataset evaluation)
+# GMS-style experiment protocol — Stage 6 (official GMS adapter)
 
 This branch adds a new data path, without modifying model files, old training
 scripts, or original datasets. Adapted from https://github.com/King-HAW/GMS
@@ -102,3 +102,29 @@ tests. Shared metrics and training schedule also passed local tests and smoke ru
 the local environment. Cross-dataset code requires its own verification. Compare --cache-mode ram and
 --cache-mode none with identical options and separate output directories.
 Cache statistics are recorded at initial run creation and printed again on resume.
+
+## GMS baseline
+
+Use a local official King-HAW/GMS checkout (default ../GMS-main). Network
+code is imported in an isolated namespace, not copied. Download the original
+768-v-ema-first-stage-VAE.ckpt using the upstream README and place it in
+GMS-main/SD-VAE-weights, or specify --vae-weights. Only load trusted weights.
+The run records upstream source and VAE SHA256 hashes. No GMS pretrained
+mapping checkpoint is used; the mapping is trained from scratch on our split.
+Frozen VAE, latent mean perturbation, deep-supervised latent MSE and MONAI
+DiceLoss match upstream train.py. The decoder stays differentiable with respect
+to the mapping output. The shared loader, cache, schedule, Soft Dice selection,
+metrics and saved artifacts remain identical across models. Checkpoints save
+only the mapping weights plus optimizer/scheduler/RNG and asset references.
+
+    python -m pip install -r requirements-gms-baseline.txt
+    python -m unittest discover -s tests -p test_gms_adapter_2d.py -v
+    python train_gms_protocol_2d.py --model gms --gms-root ../GMS-main --dataset bus --data-path ../bus --size 64 --epochs 2 --batch-size 2 --seed 42 --split-seed 42 --output-dir runs/bus_gms_baseline_smoke --device cuda
+    python test_gms_protocol_2d.py --checkpoint runs/bus_gms_baseline_smoke/best.pt --data-path ../bus --device cuda
+    python test_cross_gms_protocol_2d.py --checkpoint runs/bus_gms_baseline_smoke/best.pt --target-dataset busi --target-data-path ../busi --device cuda
+
+The common LR defaults to 0.001 (official GMS uses 0.002); --lr can override.
+The same 64 grid is only a smoke test. The VAE is required on every machine,
+and --gms-root/--vae-weights can relocate assets at inference. This is a
+GMS baseline under the shared protocol, not a reproduction of published GMS
+scores. Real official VAE and CUDA training need local verification.
