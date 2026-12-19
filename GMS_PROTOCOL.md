@@ -1,4 +1,4 @@
-# GMS-style experiment protocol — Stage 3 (training schedule)
+# GMS-style experiment protocol — Stage 4 (checkpoint evaluation)
 
 This branch adds a new data path, without modifying model files, old training
 scripts, or original datasets. Adapted from https://github.com/King-HAW/GMS
@@ -64,11 +64,23 @@ Run smoke test:
     python train_gms_protocol_2d.py --dataset bus --data-path ../bus --mode train --size 64 --epochs 2 --batch-size 2 --num-workers 0 --seed 42 --split-seed 42 --selection-split test --variant reliable_geometry --ddim-steps 3 --uncer-samples 3 --lambda-sdf 0.25 --lambda-geometry-uncertainty 0.1 --output-dir runs/bus_gms_protocol_smoke --device cuda
 
 For independent test, use e.g. --train-ratio 0.7 --val-ratio 0.1
---selection-split val. A separate held-out test entry will be needed; legacy
-test scripts still expect TXT files and must not be used for these checkpoints
-without adaptation.
+--selection-split val. The standalone test entry reads the exact saved
+test IDs from split.json next to the checkpoint; it checks split hashes, all
+case IDs, metric grid and preprocessing-library versions. It never re-splits
+or trains. Legacy TXT-based test scripts are not needed.
+
+    python -m unittest discover -s tests -p test_gms_inference_2d.py -v
+    python test_gms_protocol_2d.py --checkpoint runs/bus_gms_protocol_smoke_training/best.pt --data-path ../bus --device cuda
+
+Outputs: test_results/metrics.csv (per case), summary.json (macro means),
+images/, ground_truth/, predictions/ (evaluation-size PNGs). Output folders
+must be empty; use --output-dir for another evaluation. The saved test split
+is independent of checkpoint selection only if selection_split was val.
+The existing smoke checkpoint used test selection; its results are exploratory.
+Split checks verify IDs/order, not the contents of the PNG files. Cross-dataset
+evaluation is a separate next stage.
 
 The stage-1 loader and RAM cache passed local unit tests and two-epoch BUS smoke
-tests. The new metrics require their own unit tests and smoke run. Compare --cache-mode ram and
+tests. Shared metrics and training schedule also passed local tests and smoke runs. Standalone evaluation requires its own verification. Compare --cache-mode ram and
 --cache-mode none with identical options and separate output directories.
 Cache statistics are recorded at initial run creation and printed again on resume.

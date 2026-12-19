@@ -5,7 +5,7 @@ from metrics_2d import binary_case_metrics, summarize_metrics
 
 
 @torch.inference_mode()
-def evaluate_diffusion(model, loader, device, *, seed):
+def evaluate_diffusion(model, loader, device, *, seed, on_case=None):
     device = torch.device(device)
     model.eval()
     rows = []
@@ -28,12 +28,16 @@ def evaluate_diffusion(model, loader, device, *, seed):
             raise FloatingPointError("Non-finite DDIM predictions")
         pred = logits.argmax(dim=1).cpu().numpy()[0]
         gt = batch["label"].cpu().numpy()[0]
-        rows.append(binary_case_metrics(pred, gt))
+        row = binary_case_metrics(pred, gt)
+        rows.append(row)
         prob = logits.float().softmax(dim=1)[0, 1].cpu().numpy()
         gt_float = gt.astype(np.float64)
         denominator = float(prob.sum(dtype=np.float64) + gt_float.sum())
         intersection = float((prob * gt_float).sum())
-        soft_scores.append(2 * intersection / denominator if denominator else 0.0)
+        soft = 2 * intersection / denominator if denominator else 0.0
+        soft_scores.append(soft)
+        if on_case is not None:
+            on_case(index, batch, pred, gt, {**row, "soft_dice": soft})
     result = summarize_metrics(rows)
     result["mean_soft_dice"] = float(np.mean(soft_scores))
     return result
