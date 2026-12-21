@@ -121,7 +121,28 @@ def run(args):
         raise ValueError("Expected reliable_geometry_v1 Ours checkpoint")
     manifest = json.loads((ckpt.parent / "split.json").read_text(encoding="utf-8"))
     pairs = scan_pairs(root)
-    test_ids = checked_test_ids(config, manifest, pairs)
+    target = getattr(args, "target_dataset", None)
+    target_manifest = getattr(args, "target_split_manifest", None)
+    if target is None:
+        if target_manifest is not None:
+            raise ValueError("Target manifest requires target dataset")
+        test_ids = checked_test_ids(config, manifest, pairs)
+        evaluation_dataset = config["dataset"]
+        evaluation_hash = config["split_sha256"]["test"]
+    else:
+        from cross_domain_protocol_2d import resolve_target
+        if {target, config["dataset"]} != {"bus", "busi"}:
+            raise ValueError("Cross geometry supports BUS <-> BUSI only")
+        if target_manifest is None:
+            raise ValueError("Explicit target split manifest required")
+        source_ids = [x for ids in manifest["splits"].values() for x in ids]
+        checked_test_ids(config, manifest, set(source_ids))
+        if root == Path(config["data_path"]).resolve():
+            raise ValueError("Target path equals recorded source path")
+        test_ids, target_record = resolve_target(pairs, target, scope="test",
+                                                manifest_path=target_manifest)
+        evaluation_dataset = target
+        evaluation_hash = target_record["split_sha256"]["test"]
     names = test_ids[:args.limit] if args.limit else test_ids
     size = int(config["size"])
     radius = float(config["sdf_radius"])
@@ -141,7 +162,7 @@ def run(args):
     model = build_model(config["variant"], steps, shared_seed=int(config["seed"]))
     model.load_state_dict(state["model"], strict=True)
     model.requires_grad_(False).to(args.device).eval()
-    data = GMSProtocolDataset(pairs, names, config["dataset"], size,
+    data = GMSProtocolDataset(pairs, names, evaluation_dataset, size,
                               augment=False, cache_mode="ram")
     loader = DataLoader(data, batch_size=1, shuffle=False, num_workers=0,
                         pin_memory=args.device == "cuda")
@@ -153,18 +174,30 @@ def run(args):
     metadata = {
         "experiment_type": "frozen_checkpoint_geometry_analysis", "retrained": False,
         "checkpoint": str(ckpt), "checkpoint_sha256": file_sha256(ckpt),
-        "checkpoint_epoch": int(state["epoch"]), "dataset": config["dataset"],
+        "checkpoint_epoch": int(state["epoch"]), "dataset": evaluation_dataset,
         "data_path": str(root), "evaluation_grid": [size, size],
         "metric_protocol": METRIC_PROTOCOL, "sdf_radius_px": radius,
         "boundary_band_px": args.boundary_px, "evaluation_seed": seed,
         "checkpoint_ddim_steps": int(config["ddim_steps"]), "ddim_steps": steps,
-        "test_split_sha256": config["split_sha256"]["test"],
+        "test_split_sha256": evaluation_hash,
         "evaluated_ids": names, "evaluated_ids_sha256": split_hashes({"test": names})["test"],
         "partial_test": len(names) != len(test_ids),
         "selection_split": config.get("selection_split", "val"),
         "independent_test_split": config.get("selection_split", "val") == "val",
         "quantiles": "within image and region; tied error values not split; macro mean over defined images",
     }
+    if target is not None:
+        metadata.update({
+            "experiment_type": "frozen_checkpoint_cross_geometry_analysis",
+            "source_dataset": config["dataset"], "target_dataset": target,
+            "source_test_split_sha256": config["split_sha256"]["test"],
+            "source_selection_split": config.get("selection_split", "val"),
+            "source_independent_test_split": config.get("selection_split", "val") == "val",
+            "independent_test_split": None,
+            "target_used_for_training_by_this_script": False,
+            "target_used_for_selection_by_this_script": False,
+        })
+        write_json(directory / "target_split.json", target_record)
     write_json(directory / "experiment.json", metadata)
     recorder = GeometryRecorder(model)
     cases, regions, bins, traces = [], [], [], []
@@ -270,6 +303,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", required=True)
     parser.add_argument("--data-path", required=True)
+    parser.add_argument("--target-dataset", choices=("bus", "busi"), default=None)
+    parser.add_argument("--target-split-manifest", default=None)
     parser.add_argument("--output-dir", required=True)
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cuda")
     parser.add_argument("--ddim-steps", type=int, default=None)
