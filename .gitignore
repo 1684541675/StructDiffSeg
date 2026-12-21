@@ -12,6 +12,7 @@ __pycache__/
 
 # generated outputs
 runs/
+/analysis_results/
 imagesacdcoutputs/
 
 # editor / system
